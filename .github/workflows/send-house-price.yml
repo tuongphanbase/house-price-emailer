@@ -226,6 +226,10 @@ jobs:
         env:
           SEND_ONLY_ON_CHANGE: "false"
           TIMEZONE: "Asia/Ho_Chi_Minh"
+          # 1 = a listing can be emailed again the next day (Hanoi date), so
+          # the first run of each day sends the full list and later runs that
+          # day send only new listings or price drops.
+          REPEAT_AFTER_DAYS: "1"
         run: python hanoi_house_price_emailer.py build
 
       # Publish docs/index.html to main so GitHub Pages serves the latest

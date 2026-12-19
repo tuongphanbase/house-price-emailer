@@ -49,7 +49,8 @@ Runs automatically on a schedule via GitHub Actions.
    actually used — shown inline in an amber note so you can eyeball it.
 
    **No repeats**: a listing already emailed is not sent again for
-   `REPEAT_AFTER_DAYS` days (default 7), unless its price drops - then it
+   `REPEAT_AFTER_DAYS` days (default 7; the workflow sets 1, so the first
+   run of each Hanoi day sends the full list again), unless its price drops - then it
    comes back with the old price shown. A run that finds nothing new sends
    no email and leaves the GitHub Page showing the last listings. Both the
    sent list and the price history are kept on the `house-price-state`
