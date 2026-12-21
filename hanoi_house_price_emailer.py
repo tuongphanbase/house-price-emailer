@@ -75,20 +75,18 @@ import math
 import json
 import os
 import re
-import smtplib
-import ssl
 import sys
 import time
 import unicodedata
 from datetime import datetime, timedelta, date, timezone
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 from html import escape
 
 import certifi
 import requests
 import urllib3
 from bs4 import BeautifulSoup
+
+import botkit
 
 if os.environ.get("ALLOW_INSECURE_SSL_FALLBACK", "false").lower() == "true":
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -361,37 +359,16 @@ def hash_data(data):
 FETCH_RETRY_DELAY_SECONDS = 5
 
 
-def _get_once(url, verify):
-    resp = requests.get(url, headers=HEADERS, timeout=15, verify=verify)
-    resp.raise_for_status()
-    return resp.text
-
-
 def fetch_page(url, attempts=2):
     """GET a page. A timeout, a dropped connection or a 429/5xx answer is
     retried once after a short wait, so one slow page doesn't make a whole
-    district disappear from the email."""
-    for attempt in range(1, attempts + 1):
-        try:
-            return _get_once(url, certifi.where())
-        except requests.exceptions.SSLError as e:
-            print(f"  TLS verification failed with certifi's CA bundle: {e}", file=sys.stderr)
-            if not ALLOW_INSECURE_SSL_FALLBACK:
-                print(
-                    "  Set ALLOW_INSECURE_SSL_FALLBACK=true to retry without verification "
-                    "as a last resort.",
-                    file=sys.stderr,
-                )
-                raise
-            print("  ALLOW_INSECURE_SSL_FALLBACK=true - retrying with TLS verification disabled.", file=sys.stderr)
-            return _get_once(url, False)
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.HTTPError) as e:
-            status = getattr(getattr(e, "response", None), "status_code", None)
-            transient = status is None or status == 429 or status >= 500
-            if not transient or attempt == attempts:
-                raise
-            print(f"  {url} - {e} - retrying in {FETCH_RETRY_DELAY_SECONDS}s...", file=sys.stderr)
-            time.sleep(FETCH_RETRY_DELAY_SECONDS)
+    district disappear from the email. (Retries and the TLS fallback live in
+    botkit.http_get, shared by all the bots.)"""
+    return botkit.http_get(
+        url, headers=HEADERS, timeout=15, attempts=attempts,
+        wait=lambda attempt, resp: FETCH_RETRY_DELAY_SECONDS,
+        verify=certifi.where(), insecure_fallback=ALLOW_INSECURE_SSL_FALLBACK,
+    ).text
 
 
 def parse_posted_date(text, today=None):
@@ -1905,18 +1882,8 @@ def cmd_build():
 
 
 def cmd_send():
-    sender = os.environ.get("GMAIL_ADDRESS")
-    app_password = os.environ.get("GMAIL_APP_PASSWORD")
-    recipient = os.environ.get("HOUSE_RECIPIENT")
-
-    missing = [name for name, val in [
-        ("GMAIL_ADDRESS", sender),
-        ("GMAIL_APP_PASSWORD", app_password),
-        ("HOUSE_RECIPIENT", recipient),
-    ] if not val]
-    if missing:
-        print(f"Missing required environment variables: {', '.join(missing)}", file=sys.stderr)
-        sys.exit(1)
+    sender, app_password, recipient = botkit.require_env(
+        "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "HOUSE_RECIPIENT")
 
     meta_path = os.path.join(EMAIL_DIR, "meta.json")
     if not os.path.exists(meta_path):
@@ -1928,24 +1895,9 @@ def cmd_send():
         print("Nothing to send this run (unchanged listings, or generate found none).")
         return
 
-    with open(os.path.join(EMAIL_DIR, "subject.txt")) as f:
-        subject = f.read()
-    with open(os.path.join(EMAIL_DIR, "body.html")) as f:
-        html_body = f.read()
-    with open(os.path.join(EMAIL_DIR, "body.txt")) as f:
-        text_body = f.read()
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = sender
-    msg["To"] = recipient
-    msg.attach(MIMEText(text_body, "plain"))
-    msg.attach(MIMEText(html_body, "html"))
-
-    context = ssl.create_default_context()
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context) as server:
-        server.login(sender, app_password)
-        server.send_message(msg)
+    draft = botkit.read_draft(EMAIL_DIR)
+    msg = botkit.build_email(draft["subject"], sender, recipient, draft["text"], draft["html"])
+    botkit.send_email(msg, sender, app_password)
     print(f"Sent to {recipient}!")
 
 
