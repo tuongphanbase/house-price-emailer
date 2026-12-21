@@ -116,3 +116,7 @@ python hanoi_house_price_emailer.py prepare   # fetch + rule-filter, writes list
 python hanoi_house_price_emailer.py build     # apply AI verdict, fetch photos/maps, build email + page
 python hanoi_house_price_emailer.py send      # send the built email via Gmail SMTP
 ```
+
+## Saved source pages
+
+`tests/fixtures/sources/` holds saved copies of the real pages the bot reads, and `tests/test_source_samples.py` checks the bot still reads them, offline, on every push. The **Check sources** workflow fetches fresh copies every day (no email, no secrets) and turns red when a site changes its layout, before the bot sends a wrong or empty email. Run it by hand with **save** ticked to replace the saved copies; `python tools/capture_sources.py` does the same locally.
