@@ -185,6 +185,12 @@ AREA_RE = re.compile(r"([\d][\d.,]*)\s*m\s*2")
 PN_RE = re.compile(r"(\d+)\s*PN")
 WC_RE = re.compile(r"(\d+)\s*WC")
 DISTRICT_RE = re.compile(r"((?:Quận|Huyện|Thị Xã)(?:\s+\S+){1,3}),\s*Hà Nội")
+# Since Hanoi's July 2025 reorganisation some listings give only the new
+# ward or commune ("Xã Ngọc Hồi, Hà Nội") with no Quận/Huyện. Those used to
+# be dropped (a whole district page could vanish this way), so a
+# "<Phường|Xã> ..., Hà Nội" address is accepted too and the district comes
+# from the district page the listing was found on.
+WARD_ONLY_RE = re.compile(r"((?:Phường|Xã)(?:\s+\S+){1,3}),\s*Hà Nội")
 # Full street-level address, confirmed against a real listing page's
 # structure: "<street>, Phường/Xã <ward>, Quận/Huyện/Thị Xã <district>, Hà
 # Nội". Used for geocoding (see geocode_address) - falls back to just the
@@ -352,24 +358,40 @@ def hash_data(data):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def fetch_page(url):
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=15, verify=certifi.where())
-        resp.raise_for_status()
-        return resp.text
-    except requests.exceptions.SSLError as e:
-        print(f"  TLS verification failed with certifi's CA bundle: {e}", file=sys.stderr)
-        if not ALLOW_INSECURE_SSL_FALLBACK:
-            print(
-                "  Set ALLOW_INSECURE_SSL_FALLBACK=true to retry without verification "
-                "as a last resort.",
-                file=sys.stderr,
-            )
-            raise
-        print("  ALLOW_INSECURE_SSL_FALLBACK=true - retrying with TLS verification disabled.", file=sys.stderr)
-        resp = requests.get(url, headers=HEADERS, timeout=15, verify=False)
-        resp.raise_for_status()
-        return resp.text
+FETCH_RETRY_DELAY_SECONDS = 5
+
+
+def _get_once(url, verify):
+    resp = requests.get(url, headers=HEADERS, timeout=15, verify=verify)
+    resp.raise_for_status()
+    return resp.text
+
+
+def fetch_page(url, attempts=2):
+    """GET a page. A timeout, a dropped connection or a 429/5xx answer is
+    retried once after a short wait, so one slow page doesn't make a whole
+    district disappear from the email."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return _get_once(url, certifi.where())
+        except requests.exceptions.SSLError as e:
+            print(f"  TLS verification failed with certifi's CA bundle: {e}", file=sys.stderr)
+            if not ALLOW_INSECURE_SSL_FALLBACK:
+                print(
+                    "  Set ALLOW_INSECURE_SSL_FALLBACK=true to retry without verification "
+                    "as a last resort.",
+                    file=sys.stderr,
+                )
+                raise
+            print("  ALLOW_INSECURE_SSL_FALLBACK=true - retrying with TLS verification disabled.", file=sys.stderr)
+            return _get_once(url, False)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.HTTPError) as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            transient = status is None or status == 429 or status >= 500
+            if not transient or attempt == attempts:
+                raise
+            print(f"  {url} - {e} - retrying in {FETCH_RETRY_DELAY_SECONDS}s...", file=sys.stderr)
+            time.sleep(FETCH_RETRY_DELAY_SECONDS)
 
 
 def parse_posted_date(text, today=None):
@@ -515,7 +537,15 @@ def split_listing_chunks(html):
     return chunks
 
 
-def parse_listing_chunk(lid, href, chunk_html, category):
+def parse_listing_chunk(lid, href, chunk_html, category, page_district=None, reasons=None):
+    """Parse one listing card. Returns None for a listing that must be
+    dropped; when `reasons` (a dict) is given, the reason is counted there
+    ("other city", "mini apartment", "spam title", "no Hanoi address")."""
+    def drop(reason):
+        if reasons is not None:
+            reasons[reason] = reasons.get(reason, 0) + 1
+        return None
+
     soup = BeautifulSoup(chunk_html, "html.parser")
     # Normalize to NFC (composed accents) before any regex matching below -
     # all the Vietnamese regex literals in this file are written in NFC,
@@ -535,9 +565,9 @@ def parse_listing_chunk(lid, href, chunk_html, category):
     # require a confirmed "..., Hà Nội" district match, AND explicitly
     # reject if another major city is mentioned at all.
     if OTHER_CITY_RE.search(text):
-        return None
+        return drop("other city")
     if MINI_APARTMENT_RE.search(text):
-        return None
+        return drop("mini apartment")
 
     title_tag = soup.find("a")
     title = title_tag.get_text(" ", strip=True) if title_tag else None
@@ -550,16 +580,22 @@ def parse_listing_chunk(lid, href, chunk_html, category):
     if title:
         title = unicodedata.normalize("NFC", title)
     if title and SPAM_REPEATED_CHAR_RE.search(title):
-        return None
+        return drop("spam title")
 
     area_m = AREA_RE.search(text)
     pn_m = PN_RE.search(text)
     wc_m = WC_RE.search(text)
     district_m = DISTRICT_RE.search(text)
-    if not district_m:
-        return None
-    full_address_m = FULL_ADDRESS_RE.search(text)
-    address = full_address_m.group(1).strip() if full_address_m else f"{district_m.group(1).strip()}, Hà Nội"
+    if district_m:
+        district = district_m.group(1).strip()
+        full_address_m = FULL_ADDRESS_RE.search(text)
+        address = full_address_m.group(1).strip() if full_address_m else f"{district}, Hà Nội"
+    else:
+        ward_m = WARD_ONLY_RE.search(text)
+        if not (ward_m and page_district):
+            return drop("no Hanoi address")
+        district = page_district
+        address = f"{ward_m.group(1).strip()}, Hà Nội"
     # Price extraction has to reconcile two real, conflicting listing
     # patterns found in production:
     #   (a) price ONLY appears within the title text itself (e.g. "...Giá
@@ -615,7 +651,7 @@ def parse_listing_chunk(lid, href, chunk_html, category):
         "title": title or "(không có tiêu đề)",
         "url": url,
         "image_url": image_url,
-        "district": district_m.group(1).strip() if district_m else None,
+        "district": district,
         "address": address,
         "area": area_m.group(1) if area_m else None,
         "bedrooms": pn_m.group(1) if pn_m else None,
@@ -692,6 +728,7 @@ def fetch_category_listings(category, age_cutoff=None):
 
             new_here = 0
             dropped_excluded = 0
+            drop_reasons = {}
             for lid, href, chunk_html in chunks:
                 if lid in seen_ids:
                     continue
@@ -702,7 +739,8 @@ def fetch_category_listings(category, age_cutoff=None):
                     print(f"\n=== DEBUG raw chunk HTML for listing {lid} ===\n{chunk_html}\n=== END DEBUG ===\n",
                           file=sys.stderr)
 
-                parsed = parse_listing_chunk(lid, href, chunk_html, category)
+                parsed = parse_listing_chunk(lid, href, chunk_html, category,
+                                             page_district=district_name, reasons=drop_reasons)
                 if parsed is None:
                     dropped_excluded += 1
                     continue
@@ -710,7 +748,8 @@ def fetch_category_listings(category, age_cutoff=None):
                 if passes_filters(parsed, age_cutoff):
                     valid_count += 1
 
-            status = f", {dropped_excluded} dropped (non-Hanoi/mini-apartment)" if dropped_excluded else ""
+            why = ", ".join(f"{k}: {v}" for k, v in sorted(drop_reasons.items()))
+            status = f", {dropped_excluded} dropped ({why})" if dropped_excluded else ""
             print(f"  [{category}] {district_name} p{district_page}: {new_here} new listing(s) found"
                   f"{status} (total kept so far: {len(listings)}, {valid_count} passing filters)")
 
