@@ -807,11 +807,29 @@ def fetch_all_listings():
         age_cutoff = datetime.now().date() - timedelta(days=MAX_LISTING_AGE_DAYS)
 
     all_listings = []
+    empty_categories = []
     for category, _ in CATEGORIES:
         print(f"Fetching {category} - targeting {MIN_LISTINGS_PER_CATEGORY} listings after "
               f"filters, checking up to {len(HANOI_DISTRICT_SLUGS)} district page(s) ...")
-        all_listings.extend(fetch_category_listings(category, age_cutoff=age_cutoff))
+        found = fetch_category_listings(category, age_cutoff=age_cutoff)
+        if not found:
+            empty_categories.append(category)
+        all_listings.extend(found)
+    if not all_listings:
+        report_status("error", "Không lấy được tin nhà nào từ Mogi, không gửi email.")
+    elif empty_categories:
+        report_status("warning", f"Không lấy được tin nào ở mục: {', '.join(empty_categories)}.")
     return all_listings
+
+
+def report_status(level, message):
+    """
+    Leave a note for the emailer dashboard: a GitHub Actions annotation
+    titled "bot-status". Use "error" when no listing came back and no email
+    was sent, "warning" when a whole category came back empty.
+    """
+    text = " ".join(str(message).split()).replace("%", "%25")
+    print(f"::{level} title=bot-status::{text}", flush=True)
 
 
 def build_listing_card_html(l):
@@ -1784,9 +1802,15 @@ def cmd_build():
 
     # Listings were fetched but every one was already sent (or filtered out):
     # send nothing and leave the GitHub Page showing the last listings,
-    # instead of an empty "0 tin" email and an empty page. (When nothing could
-    # be fetched at all, the email below still says so.)
-    if fetched_any and not listings:
+    # instead of an empty "0 tin" email and an empty page. When nothing could
+    # be fetched at all, 'prepare' has already left an error note for the
+    # emailer dashboard, so no empty email goes out either.
+    if not fetched_any:
+        print("No listings this run - nothing to send; the GitHub Page keeps the last listings.")
+        with open(os.path.join(EMAIL_DIR, "meta.json"), "w") as f:
+            json.dump({"send": False}, f)
+        return
+    if not listings:
         print("No new listings since the last email - nothing to send; the GitHub Page keeps the last listings.")
         with open(os.path.join(EMAIL_DIR, "meta.json"), "w") as f:
             json.dump({"send": False}, f)
