@@ -1807,7 +1807,9 @@ def build_map_image(lat, lon, listing_id, label="Hà Nội"):
 # Hoàn Kiếm Lake, the traditional/commonly-cited center of Hanoi.
 # Coordinates per Wikipedia's cited DMS (21°01'44"N 105°51'09"E).
 HANOI_CENTER_LAT, HANOI_CENTER_LON = 21.02889, 105.85250
-MAX_DISTANCE_FROM_CENTER_KM = 10
+# 13 km (was 10) so Huyện Thanh Trì and its new communes (10-13 km from
+# the lake, per tools/check_districts.py) can make it into the email.
+MAX_DISTANCE_FROM_CENTER_KM = 13
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
