@@ -214,5 +214,27 @@ class CheckTool(unittest.TestCase):
         self.assertIn("::warning::mogi.vn sends the page of Huyện Mê Linh", out.getvalue())
 
 
+class NewDistrictAddress(unittest.TestCase):
+    def test_sidebar_link_with_city_suffix_is_followed(self):
+        side = ('<a href="/ha-noi/huyen-thanh-tri-ha-noi/mua-nha">Thanh Trì</a>'
+                '<a href="/ha-noi/huyen-thanh-oai/mua-nha">Thanh Oai</a>'
+                '<a href="/ha-noi/quan-hoang-mai/mua-nha">Hoàng Mai</a>')
+        self.assertEqual(emailer.area_links(side, "Huyện Thanh Trì", "mua-nha"),
+                         ["https://mogi.vn/ha-noi/huyen-thanh-tri-ha-noi/mua-nha"])
+
+    def test_saved_sidebars_link_thanh_tri(self):
+        import gzip
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sources")
+        for name, suffix in (("005-mogi-vn-template-property-sidebar.html.gz", "mua-can-ho-chung-cu"),
+                             ("007-mogi-vn-template-property-sidebar.html.gz", "mua-nha")):
+            path = os.path.join(base, name)
+            if not os.path.exists(path):
+                self.skipTest("no saved side column")
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                html = f.read()
+            self.assertEqual(emailer.area_links(html, "Huyện Thanh Trì", suffix),
+                             [f"https://mogi.vn/ha-noi/huyen-thanh-tri-ha-noi/{suffix}"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -436,7 +436,12 @@ def area_links(html, district, suffix):
                 or len(path) not in (3, 4) or path[2] != suffix:
             continue
         url = f"https://mogi.vn/{'/'.join(path)}"
-        if len(path) == 3 and path[1] in slugs:
+        if len(path) == 3 and path[1] not in slugs and any(
+                path[1].startswith(s + "-") for s in slugs if s.startswith(("quan-", "huyen-", "thi-xa-"))):
+            # mogi.vn's new address for a retired district, e.g.
+            # /ha-noi/huyen-thanh-tri-ha-noi/mua-nha (seen 22 Dec 2026).
+            whole.append(url)
+        elif len(path) == 3 and path[1] in slugs:
             (parts if path[1].startswith("xa-") else whole).append(url)
         elif len(path) == 4 and re.search(r"-wid\d+$", path[3]) and (
                 path[1] in slugs or re.sub(r"-wid\d+$", "", path[3]) in slugs):
