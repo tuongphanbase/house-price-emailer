@@ -76,6 +76,18 @@ Runs automatically on a schedule via GitHub Actions.
      **Requires GitHub Pages to be enabled**: Settings → Pages → Source:
      "Deploy from a branch" → Branch: `main`, Folder: `/docs`.
 
+8. **Price-history chart**, at the top of the email: for apartments and
+   houses, an asking-price index and the number of homes under the price
+   ceiling over the last 90 days, plus up to two homes whose own price
+   changed. The index starts at 100 and only compares a home with its own
+   earlier price, because the average of the ~30 homes shown jumps whenever
+   one appears or expires (see `market_history.py`). The history is
+   `state/market_history.json` on the `house-price-state` branch. It starts
+   from `market_history_seed.json`, rebuilt from the listing pages in this
+   repo's git history (7 October to 21 December 2026). The image is an inline
+   PNG from `botchart.py` (shared with the other bots, original in
+   `emailer-dashboard`), since Gmail removes SVG.
+
 ## Known limitations / things worth knowing
 
 - Pagination on Mogi's citywide listing pages didn't reliably return new

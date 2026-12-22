@@ -87,6 +87,7 @@ import urllib3
 from bs4 import BeautifulSoup
 
 import botkit
+import market_history
 
 if os.environ.get("ALLOW_INSECURE_SSL_FALLBACK", "false").lower() == "true":
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -99,6 +100,7 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml",
 }
 EMAIL_DIR = "email"
+CHART_FILE = "chart.png"
 STATE_FILE = os.environ.get("STATE_FILE", "state/last_price.json")
 # A listing already emailed is not sent again for this many days, unless its
 # price drops. Mogi's first page changes slowly, so a one-day memory meant the
@@ -1139,7 +1141,22 @@ document.addEventListener('DOMContentLoaded', function() {{
 </html>"""
 
 
-def build_html(listings, timestamp):
+def build_chart_html(chart):
+    """The price-history chart as a card, on white in dark mode too because the image is."""
+    if not chart:
+        return ""
+    return f"""
+<tr><td style="padding:14px 0 0;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#ffffff;border:1px solid #E2E4E8;border-radius:8px;">
+<tr><td style="padding:14px;">
+  <div style="color:#1D2129;font-weight:600;font-size:15px;margin:0 0 8px;">Giá rao thay đổi thế nào</div>
+  {chart["html"]}
+</td></tr>
+</table>
+</td></tr>"""
+
+
+def build_html(listings, timestamp, chart=None):
     if not listings:
         body = """
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-card" style="background:#ffffff;border:1px solid #E2E4E8;border-radius:8px;">
@@ -1179,13 +1196,13 @@ def build_html(listings, timestamp):
 <body style="margin:0; padding:0; background:#F4F5F7; font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica Neue,Arial,sans-serif; color:#1D2129;" class="email-bg">
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-bg" style="background:#F4F5F7;padding:24px 12px;">
 <tr><td align="center">
-<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;text-align:left;">
 <tr><td style="padding-bottom:4px;">
   <div class="email-text" style="margin:0;color:#1D2129;font-size:20px;font-weight:600;line-height:1.3;">Nhà & căn hộ Hà Nội</div>
   <p class="email-muted" style="margin:2px 0 0;color:#596170;font-size:13px;">Cập nhật {escape(timestamp)} · {len(listings)} tin đăng ·
     <a href="{escape(GITHUB_PAGE_URL)}" style="color:#3B5BDB;">Xem đầy đủ, ảnh rõ hơn</a>
   </p>
-</td></tr>
+</td></tr>{build_chart_html(chart)}
 <tr><td>
 {body}
 </td></tr>
@@ -1199,9 +1216,11 @@ Nguồn: từng tin đăng thực tế trên Mogi.vn (không phải giá trung b
 </html>"""
 
 
-def build_plain_text(listings, timestamp):
+def build_plain_text(listings, timestamp, chart=None):
     lines = [f"Tin dang ban nha & can ho Ha Noi - cap nhat {timestamp}", f"{len(listings)} tin dang",
              f"Xem day du (anh ro hon): {GITHUB_PAGE_URL}", ""]
+    if chart:
+        lines += ["Giá rao thay đổi thế nào:"] + chart["text"] + [""]
     for category, _ in CATEGORIES:
         cat_listings = [l for l in listings if l["category"] == category]
         if not cat_listings:
@@ -1712,6 +1731,8 @@ def cmd_build():
     # PRICE_HISTORY_MAX_AGE_DAYS: a listing already emailed whose price fell
     # is worth sending again.
     price_history = load_price_history()
+    history = market_history.load()
+    market_history.record_prices(history, listings, dict(price_history), _today_str())
     drops_found = 0
     for l in listings:
         prev = price_history.get(l["id"])
@@ -1726,7 +1747,7 @@ def cmd_build():
             drops_found += 1
         if isinstance(price_now, (int, float)):
             price_history[l["id"]] = {"price_trieu": price_now, "last_seen": _today_str()}
-    save_price_history(price_history)
+    known = save_price_history(price_history)
     if drops_found:
         print(f"  {drops_found} listing(s) have a lower price than last seen (shown with ▼ in the email).")
 
@@ -1776,6 +1797,14 @@ def cmd_build():
             print(f"    ... and {len(too_far) - 10} more", file=sys.stderr)
     listings = [l for l in listings if l not in too_far]
     print(f"Total within {MAX_DISTANCE_FROM_CENTER_KM}km of central Hanoi: {len(listings)} listing(s).")
+
+    # The homes left out as repeats passed the distance check when they were emailed.
+    counts = {}
+    for l in listings + repeats:
+        counts[l["category"]] = counts.get(l["category"], 0) + 1
+    market_history.record_counts(history, counts, _today_str())
+    market_history.prune(history, known, _today_str())
+    market_history.save(history)
 
     # Listings were fetched but every one was already sent (or filtered out):
     # send nothing and leave the GitHub Page showing the last listings,
@@ -1856,8 +1885,10 @@ def cmd_build():
 
     now, timestamp = resolve_timestamp()
     subject = f"Tin dang nha & can ho Ha Noi - {now.strftime('%d/%m/%Y %H:%M')} ({len(listings)} tin)"
-    html_body = build_html(listings, timestamp)
-    text_body = build_plain_text(listings, timestamp)
+    ceiling = f" dưới {format_price(MAX_PRICE_TRIEU)}" if MAX_PRICE_TRIEU > 0 else ""
+    chart = market_history.chart(history, listings, [cat for cat, _ in CATEGORIES], ceiling, _today_str())
+    html_body = build_html(listings, timestamp, chart)
+    text_body = build_plain_text(listings, timestamp, chart)
     page_html = build_github_page_html(listings, timestamp)
 
     with open(os.path.join(EMAIL_DIR, "subject.txt"), "w") as f:
@@ -1866,6 +1897,9 @@ def cmd_build():
         f.write(html_body)
     with open(os.path.join(EMAIL_DIR, "body.txt"), "w") as f:
         f.write(text_body)
+    if chart["png"]:
+        with open(os.path.join(EMAIL_DIR, CHART_FILE), "wb") as f:
+            f.write(chart["png"])
     with open(os.path.join(EMAIL_DIR, "meta.json"), "w") as f:
         json.dump({"send": True, "listing_count": len(listings)}, f)
 
@@ -1896,7 +1930,13 @@ def cmd_send():
         return
 
     draft = botkit.read_draft(EMAIL_DIR)
-    msg = botkit.build_email(draft["subject"], sender, recipient, draft["text"], draft["html"])
+    images = []
+    chart_path = os.path.join(EMAIL_DIR, CHART_FILE)
+    if os.path.exists(chart_path):
+        with open(chart_path, "rb") as f:
+            images = [("housechart", f.read(), "bieu-do.png")]
+    msg = botkit.build_email(draft["subject"], sender, recipient, draft["text"], draft["html"],
+                             inline_images=images)
     botkit.send_email(msg, sender, app_password)
     print(f"Sent to {recipient}!")
 

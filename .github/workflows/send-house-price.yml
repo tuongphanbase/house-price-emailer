@@ -191,12 +191,14 @@ jobs:
 
       # last_price.json: listings already emailed (not sent again for
       # REPEAT_AFTER_DAYS days); price_history.json: prices seen, for the
-      # price-drop marks. Both live on the house-price-state branch.
+      # price-drop marks; market_history.json: the asking-price index and the
+      # number of homes per day, for the chart (starts from
+      # market_history_seed.json). All live on the house-price-state branch.
       - name: Restore dedup state
         run: |
           mkdir -p state
           git fetch origin house-price-state 2>/dev/null || true
-          for f in last_price.json price_history.json; do
+          for f in last_price.json price_history.json market_history.json; do
             if git show "origin/house-price-state:state/$f" > "/tmp/$f" 2>/dev/null && [ -s "/tmp/$f" ]; then
               cp "/tmp/$f" "state/$f"
               echo "Restored state/$f."
@@ -274,7 +276,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           mkdir -p /tmp/state
-          cp state/last_price.json state/price_history.json /tmp/state/ 2>/dev/null || true
+          cp state/last_price.json state/price_history.json state/market_history.json /tmp/state/ 2>/dev/null || true
           if ! ls /tmp/state/*.json >/dev/null 2>&1; then
             echo "No state to save."
             exit 0
