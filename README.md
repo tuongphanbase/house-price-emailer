@@ -12,7 +12,13 @@ Runs automatically on a schedule via GitHub Actions.
    for two categories: **Căn hộ / Chung cư** (apartments) and **Nhà**
    (houses). Pages through each district until at least
    `MIN_LISTINGS_PER_CATEGORY` (default 50) listings pass every filter
-   below, or the district list is exhausted.
+   below, or the district list is exhausted. Huyện Thanh Trì no longer has
+   a page on Mogi (it opens the nationwide page), so the bot opens the
+   addresses the Hanoi page links to for it, or else keeps the Thanh Trì
+   listings shown on the Hanoi page itself. A district page that opens some
+   other place is never read; the run gets a `bot-status` warning naming the
+   district. `python tools/check_districts.py` checks every district page
+   (no email), also part of a manual **Check sources** run.
 
 2. **Filters out**:
    - Implausibly low prices (`< MIN_PLAUSIBLE_PRICE_TRIEU`, default 300

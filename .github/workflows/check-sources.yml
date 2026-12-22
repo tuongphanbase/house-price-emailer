@@ -35,6 +35,12 @@ jobs:
         run: pip install -r requirements.txt
       - name: Fetch the source pages
         run: python tools/capture_sources.py --out "$RUNNER_TEMP/fresh"
+      # By hand only: one request per district. The bot itself warns when a
+      # district page starts opening another place.
+      - name: Check every district page and look for Thanh Trì
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        continue-on-error: true
+        run: python tools/check_districts.py --out "$RUNNER_TEMP/fresh/districts.json"
       - name: Check the bot still reads them
         env:
           SOURCE_SAMPLES_DIR: ${{ runner.temp }}/fresh

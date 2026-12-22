@@ -24,7 +24,7 @@ class StatusNotes(unittest.TestCase):
         cats = [(name, "") for name in per_category]
         with mock.patch.object(emailer, "CATEGORIES", cats), \
                 mock.patch.object(emailer, "fetch_category_listings",
-                                  side_effect=lambda c, age_cutoff=None: per_category[c]), \
+                                  side_effect=lambda c, **_: per_category[c]), \
                 contextlib.redirect_stdout(out):
             listings = emailer.fetch_all_listings()
         return out.getvalue(), listings

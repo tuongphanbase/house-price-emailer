@@ -78,9 +78,9 @@ import re
 import sys
 import time
 import unicodedata
-from urllib.parse import urlparse
 from datetime import datetime, timedelta, date, timezone
-from html import escape
+from html import escape, unescape
+from urllib.parse import urljoin, urlparse
 
 import certifi
 import requests
@@ -163,10 +163,10 @@ HANOI_DISTRICT_SLUGS = [
     ("Huyện Đông Anh", "huyen-dong-anh"),
     ("Huyện Gia Lâm", "huyen-gia-lam"),
     ("Huyện Sóc Sơn", "huyen-soc-son"),
-    # Huyện Thanh Trì is gone: since Dec 2026 mogi.vn's huyen-thanh-tri pages
-    # redirect to its nationwide page (mostly TPHCM listings), so every
-    # listing there was dropped as "other city". Any district page that
-    # redirects away like that is now skipped (see fetch_category_listings).
+    # No page of its own: since Dec 2026 mogi.vn's huyen-thanh-tri pages
+    # redirect to its nationwide page (mostly TPHCM listings). Its listings
+    # are looked for from the Hanoi page instead (see fetch_category_listings).
+    ("Huyện Thanh Trì", None),
     ("Huyện Hoài Đức", "huyen-hoai-duc"),
     ("Huyện Chương Mỹ", "huyen-chuong-my"),
     ("Huyện Đan Phượng", "huyen-dan-phuong"),
@@ -180,6 +180,22 @@ HANOI_DISTRICT_SLUGS = [
 ]
 
 CATEGORIES = [(cat, None) for cat in CATEGORY_URL_SUFFIX]
+
+# The communes a district became in Hanoi's July 2025 reorganisation, for the
+# districts that no longer have a page. A listing that gives only one of these
+# ("Xã Ngọc Hồi, Hà Nội") belongs to that district wherever it was found.
+# (Some of them also took in a little of Huyện Thường Tín.)
+NEW_COMMUNES = {
+    "Huyện Thanh Trì": ("Xã Thanh Trì", "Xã Đại Thanh", "Xã Nam Phù", "Xã Ngọc Hồi"),
+}
+COMMUNE_DISTRICT = {c: district for district, communes in NEW_COMMUNES.items() for c in communes}
+
+HANOI_URL = "https://mogi.vn/ha-noi"
+HANOI_CITY_ID = 24  # "cid" in the filterData of every mogi.vn Hanoi page
+CITY_ID_RE = re.compile(r'filterData\s*=\s*\{[^;]*?"cid":\s*(\d+)')
+# The Hanoi page loads its side column (links to its districts) from here.
+SIDEBAR_URL_RE = re.compile(r"TemplateSideBarUrl\s*=\s*'(/template/property_sidebar\?[^'\s]*)'")
+MAX_AREA_LINKS = 6  # links followed for a district without a page
 
 # Every listing's detail-page URL ends in -idNNNNNNN - that ID is used both
 # to find where each listing "starts" in the raw HTML (slicing between
@@ -381,13 +397,63 @@ def fetch_page(url, attempts=2):
     return fetch_page_response(url, attempts=attempts).text
 
 
-def redirected_off_district(final_url, slug):
-    """True when a district page was redirected somewhere that isn't that
-    district (mogi.vn sends retired districts to its nationwide page)."""
-    if not final_url:
-        return False
-    path = urlparse(final_url).path
-    return not path.startswith(f"/ha-noi/{slug}/")
+def landed_elsewhere(resp, url):
+    """True when mogi.vn answered `url` with a page for some other place: it
+    sends retired districts to its nationwide page."""
+    final_url = getattr(resp, "url", None)
+    if final_url:
+        parent = urlparse(url).path.rsplit("/", 1)[0] + "/"
+        if not urlparse(final_url).path.startswith(parent):
+            return True
+    city = CITY_ID_RE.search(resp.text)
+    return bool(city) and int(city.group(1)) != HANOI_CITY_ID
+
+
+def slugify(name):
+    """"Huyện Thanh Trì" -> "huyen-thanh-tri", as in mogi.vn's addresses."""
+    name = unicodedata.normalize("NFD", name.lower().replace("đ", "d"))
+    name = "".join(c for c in name if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "-", name).strip("-")
+
+
+def area_slugs(district):
+    """Address parts that can only mean this district or its new communes.
+    "phuong-..." is left out on purpose: Phường Thanh Trì is in Hoàng Mai."""
+    base = re.sub(r"^(quan|huyen|thi-xa)-", "", slugify(district))
+    slugs = {base} | {f"{kind}-{base}" for kind in ("quan", "huyen", "thi-xa", "xa")}
+    return slugs | {slugify(c) for c in NEW_COMMUNES.get(district, ())}
+
+
+def area_links(html, district, suffix):
+    """Addresses mogi.vn itself links to in `html` for this district and
+    category: its own page if there is one, else pages of its communes."""
+    slugs = area_slugs(district)
+    whole, parts = [], []
+    for href in re.findall(r'href="([^"\s]+)"', html):
+        link = urlparse(urljoin(HANOI_URL, unescape(href)))
+        path = link.path.strip("/").split("/")
+        if link.scheme != "https" or link.netloc != "mogi.vn" or path[0] != "ha-noi" \
+                or len(path) not in (3, 4) or path[2] != suffix:
+            continue
+        url = f"https://mogi.vn/{'/'.join(path)}"
+        if len(path) == 3 and path[1] in slugs:
+            (parts if path[1].startswith("xa-") else whole).append(url)
+        elif len(path) == 4 and re.search(r"-wid\d+$", path[3]) and (
+                path[1] in slugs or re.sub(r"-wid\d+$", "", path[3]) in slugs):
+            parts.append(url)
+    return list(dict.fromkeys(whole or parts))[:MAX_AREA_LINKS]
+
+
+def with_sidebar(html):
+    """The page plus the side column its own script loads, when that answers."""
+    m = SIDEBAR_URL_RE.search(html)
+    if not m:
+        return html
+    try:
+        return html + fetch_page(urljoin(HANOI_URL, m.group(1)))
+    except requests.RequestException as e:
+        print(f"  could not read the side column of the Hanoi page: {e}", file=sys.stderr)
+        return html
 
 
 def parse_posted_date(text, today=None):
@@ -588,10 +654,11 @@ def parse_listing_chunk(lid, href, chunk_html, category, page_district=None, rea
         address = full_address_m.group(1).strip() if full_address_m else f"{district}, Hà Nội"
     else:
         ward_m = WARD_ONLY_RE.search(text)
-        if not (ward_m and page_district):
+        ward = ward_m.group(1).strip() if ward_m else None
+        district = COMMUNE_DISTRICT.get(ward) or page_district
+        if not (ward and district):
             return drop("no Hanoi address")
-        district = page_district
-        address = f"{ward_m.group(1).strip()}, Hà Nội"
+        address = f"{ward}, Hà Nội"
     # Price extraction has to reconcile two real, conflicting listing
     # patterns found in production:
     #   (a) price ONLY appears within the title text itself (e.g. "...Giá
@@ -684,80 +751,139 @@ PAGE_REQUEST_DELAY_SECONDS = 1.0
 MAX_PAGES_PER_DISTRICT = 5  # try ?cp=2..5 within each district page too
 
 
-def fetch_category_listings(category, age_cutoff=None):
+def fetch_category_listings(category, age_cutoff=None, no_page=None):
     """Fetches up to MAX_PAGES_PER_DISTRICT pages per Hanoi district for the
     given category, moving to the next district once a district's own
     pagination stops returning new listings (or the per-district page cap
     is hit), continuing across districts until MIN_LISTINGS_PER_CATEGORY
     listings have survived filtering, or districts run out.
+
+    A district mogi.vn has no page for (none listed, or its page now opens
+    another place) is looked for from the Hanoi page: first the addresses that
+    page links to for the district, then, if there are none, the listings on
+    the Hanoi page itself that are in the district. `no_page` (a dict) gets
+    {district: {"found": listings read, "new": it used to have a page}}.
     """
     suffix = CATEGORY_URL_SUFFIX[category]
     listings = []
     seen_ids = set()
     valid_count = 0
+    no_page = {} if no_page is None else no_page
+    city_pages = {}  # Hanoi pages read so far, in case several districts need them
+    side_links = []  # the Hanoi page with its side column, once read
 
-    for district_name, slug in HANOI_DISTRICT_SLUGS:
-        if valid_count >= MIN_LISTINGS_PER_CATEGORY:
-            break
+    def get(url, keep=False):
+        if url in city_pages:
+            return city_pages[url]
+        if listings:  # be polite between requests, skip delay before the very first
+            time.sleep(PAGE_REQUEST_DELAY_SECONDS)
+        resp = fetch_page_response(url)
+        if keep:
+            city_pages[url] = resp
+        return resp
 
-        base_url = f"https://mogi.vn/ha-noi/{slug}/{suffix}"
-        for district_page in range(1, MAX_PAGES_PER_DISTRICT + 1):
+    def read_pages(name, base_url, page_district=None, only_district=None):
+        """Reads a page and the ones after it into `listings`. With
+        `only_district`, keeps only that district's listings. Returns False
+        when mogi.vn no longer has the page or opens some other place."""
+        nonlocal valid_count
+        # Listings skipped for being elsewhere must stay available to their own district.
+        looked_at = set() if only_district else seen_ids
+        for page in range(1, MAX_PAGES_PER_DISTRICT + 1):
             if valid_count >= MIN_LISTINGS_PER_CATEGORY:
                 break
 
-            url = base_url if district_page == 1 else f"{base_url}?cp={district_page}"
-            if listings:  # be polite between requests, skip delay before the very first
-                time.sleep(PAGE_REQUEST_DELAY_SECONDS)
+            url = base_url if page == 1 else f"{base_url}?cp={page}"
             try:
-                resp = fetch_page_response(url)
+                resp = get(url, keep=bool(only_district))
             except requests.RequestException as e:
-                print(f"  [{category}] failed to fetch {district_name} p{district_page} ({url}): {e}",
+                print(f"  [{category}] failed to fetch {name} p{page} ({url}): {e}",
                       file=sys.stderr)
-                break
-            if redirected_off_district(getattr(resp, "url", None), slug):
-                print(f"  [{category}] {district_name}: mogi.vn has no page for this district any more "
-                      f"(it opens {resp.url}) - skipping district", file=sys.stderr)
-                break
-            html = resp.text
+                gone = getattr(e.response, "status_code", None) in (404, 410)
+                return page > 1 or not gone
+            if landed_elsewhere(resp, url):
+                print(f"  [{category}] {name}: {url} opens another place "
+                      f"({getattr(resp, 'url', None)}) - not read", file=sys.stderr)
+                return page > 1
 
-            chunks = split_listing_chunks(html)
+            chunks = split_listing_chunks(resp.text)
             if not chunks:
-                if district_page == 1:
-                    print(f"  [{category}] {district_name}: 0 listing IDs found (page structure "
-                          f"may have changed, or genuinely no listings) - skipping district", file=sys.stderr)
+                if page == 1:
+                    print(f"  [{category}] {name}: 0 listing IDs found (page structure "
+                          f"may have changed, or genuinely no listings) - skipping", file=sys.stderr)
                 break
 
             new_here = 0
             dropped_excluded = 0
+            elsewhere = 0
             drop_reasons = {}
             for lid, href, chunk_html in chunks:
-                if lid in seen_ids:
+                if lid in looked_at:
                     continue
-                seen_ids.add(lid)
+                looked_at.add(lid)
                 new_here += 1  # counts as "new" for pagination-progress purposes even if dropped below
+                if only_district and lid in seen_ids:
+                    continue
 
                 if DEBUG_DUMP_CHUNKS and len(listings) < 3:
                     print(f"\n=== DEBUG raw chunk HTML for listing {lid} ===\n{chunk_html}\n=== END DEBUG ===\n",
                           file=sys.stderr)
 
+                district = page_district
+                if only_district and urlparse(href).path.strip("/").split("/")[0] in area_slugs(only_district):
+                    district = only_district
                 parsed = parse_listing_chunk(lid, href, chunk_html, category,
-                                             page_district=district_name, reasons=drop_reasons)
+                                             page_district=district, reasons=drop_reasons)
                 if parsed is None:
                     dropped_excluded += 1
                     continue
+                if only_district and parsed["district"] != only_district:
+                    elsewhere += 1
+                    continue
+                seen_ids.add(lid)
                 listings.append(parsed)
                 if passes_filters(parsed, age_cutoff):
                     valid_count += 1
 
             why = ", ".join(f"{k}: {v}" for k, v in sorted(drop_reasons.items()))
             status = f", {dropped_excluded} dropped ({why})" if dropped_excluded else ""
-            print(f"  [{category}] {district_name} p{district_page}: {new_here} new listing(s) found"
+            if elsewhere:
+                status += f", {elsewhere} in other districts"
+            print(f"  [{category}] {name} p{page}: {new_here} new listing(s) found"
                   f"{status} (total kept so far: {len(listings)}, {valid_count} passing filters)")
 
             if new_here == 0:
                 # this district's own pagination isn't returning anything new either -
                 # move on to the next district rather than wasting more requests here
                 break
+        return True
+
+    def read_district_without_page(name):
+        city_url = f"{HANOI_URL}/{suffix}"
+        try:
+            city_page = get(city_url, keep=True)
+        except requests.RequestException as e:
+            print(f"  [{category}] {name}: failed to fetch the Hanoi page ({city_url}): {e}", file=sys.stderr)
+            return
+        before = len(listings)
+        if not side_links:
+            side_links.append(with_sidebar(city_page.text))
+        for link in area_links(side_links[0], name, suffix):
+            print(f"  [{category}] {name}: trying {link}, linked from the Hanoi page")
+            read_pages(name, link, page_district=name)
+        if len(listings) == before:
+            print(f"  [{category}] {name}: no page of its own on mogi.vn, looking through the Hanoi page")
+            read_pages(f"{name} (Hanoi page)", city_url, only_district=name)
+
+    for district_name, slug in HANOI_DISTRICT_SLUGS:
+        if valid_count >= MIN_LISTINGS_PER_CATEGORY:
+            break
+        if slug and read_pages(district_name, f"{HANOI_URL}/{slug}/{suffix}", page_district=district_name):
+            continue
+        before = len(listings)
+        read_district_without_page(district_name)
+        note = no_page.setdefault(district_name, {"found": 0, "new": bool(slug)})
+        note["found"] += len(listings) - before
 
     if valid_count < MIN_LISTINGS_PER_CATEGORY:
         print(f"  [{category}] WARNING: only {valid_count}/{MIN_LISTINGS_PER_CATEGORY} listings "
@@ -809,25 +935,44 @@ def fetch_all_listings():
 
     all_listings = []
     empty_categories = []
+    no_page = {}
     for category, _ in CATEGORIES:
         print(f"Fetching {category} - targeting {MIN_LISTINGS_PER_CATEGORY} listings after "
               f"filters, checking up to {len(HANOI_DISTRICT_SLUGS)} district page(s) ...")
-        found = fetch_category_listings(category, age_cutoff=age_cutoff)
+        found = fetch_category_listings(category, age_cutoff=age_cutoff, no_page=no_page)
         if not found:
             empty_categories.append(category)
         all_listings.extend(found)
+    notes = no_page_notes(no_page)
     if not all_listings:
-        report_status("error", "Không lấy được tin nhà nào từ Mogi, không gửi email.")
-    elif empty_categories:
-        report_status("warning", f"Không lấy được tin nào ở mục: {', '.join(empty_categories)}.")
+        report_status("error", " ".join(["Không lấy được tin nhà nào từ Mogi, không gửi email."] + notes))
+    else:
+        if empty_categories:
+            notes.insert(0, f"Không lấy được tin nào ở mục: {', '.join(empty_categories)}.")
+        if notes:
+            report_status("warning", " ".join(notes))
     return all_listings
+
+
+def no_page_notes(no_page):
+    """What to tell the dashboard about districts without a mogi.vn page: one
+    that has just lost its page, and one no listing could be found for."""
+    just_lost = [d for d, note in no_page.items() if note["new"]]
+    nothing = [d for d, note in no_page.items() if not note["found"]]
+    notes = []
+    if just_lost:
+        notes.append(f"Mogi chuyển trang của {', '.join(just_lost)} sang nơi khác, cần tìm địa chỉ mới.")
+    if nothing:
+        notes.append(f"Không tìm được tin nào ở {', '.join(nothing)} (Mogi không còn trang riêng cho khu này).")
+    return notes
 
 
 def report_status(level, message):
     """
     Leave a note for the emailer dashboard: a GitHub Actions annotation
     titled "bot-status". Use "error" when no listing came back and no email
-    was sent, "warning" when a whole category came back empty.
+    was sent, "warning" when a whole category came back empty or
+    a district has no page on Mogi any more.
     """
     text = " ".join(str(message).split()).replace("%", "%25")
     print(f"::{level} title=bot-status::{text}", flush=True)

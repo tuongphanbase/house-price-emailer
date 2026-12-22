@@ -43,9 +43,16 @@ class Parsing(unittest.TestCase):
         self.assertEqual(out["address"], "Xã Ngọc Hồi, Hà Nội")
 
     def test_ward_only_without_page_district_is_dropped(self):
-        out, reasons = self.parse(card("Xã Ngọc Hồi, Hà Nội"), page_district=None)
+        out, reasons = self.parse(card("Xã Phù Đổng, Hà Nội"), page_district=None)
         self.assertIsNone(out)
         self.assertEqual(reasons, {"no Hanoi address": 1})
+
+    def test_new_commune_goes_to_its_old_district(self):
+        # Hoàng Mai's page also shows homes across the border in Thanh Trì.
+        out, _ = self.parse(card("Xã Ngọc Hồi, Hà Nội"), page_district="Quận Hoàng Mai")
+        self.assertEqual(out["district"], "Huyện Thanh Trì")
+        out, _ = self.parse(card("Phường Hoàng Liệt, Hà Nội"), page_district="Quận Hoàng Mai")
+        self.assertEqual(out["district"], "Quận Hoàng Mai")
 
     def test_drop_reasons_are_counted(self):
         reasons = {}
@@ -80,17 +87,6 @@ class FetchRetry(unittest.TestCase):
             with self.assertRaises(requests.exceptions.HTTPError):
                 emailer.fetch_page("https://example.invalid/")
         self.assertEqual(get.call_count, 1)
-
-
-class RetiredDistricts(unittest.TestCase):
-    def test_redirect_to_nationwide_page_is_detected(self):
-        self.assertTrue(emailer.redirected_off_district("https://mogi.vn/mua-nha", "huyen-thanh-tri"))
-        self.assertFalse(emailer.redirected_off_district(
-            "https://mogi.vn/ha-noi/quan-hoang-mai/mua-nha?cp=2", "quan-hoang-mai"))
-        self.assertFalse(emailer.redirected_off_district(None, "quan-hoang-mai"))
-
-    def test_thanh_tri_not_fetched(self):
-        self.assertNotIn("huyen-thanh-tri", [slug for _n, slug in emailer.HANOI_DISTRICT_SLUGS])
 
 
 if __name__ == "__main__":

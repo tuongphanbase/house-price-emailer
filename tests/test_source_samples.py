@@ -25,6 +25,20 @@ def district_page(district, slug, category):
     return fetch
 
 
+def hanoi_page(category):
+    """The Hanoi page and the side column it loads: where the bot looks for a
+    district that has no page of its own (Huyện Thanh Trì)."""
+    def fetch(m):
+        html = m.fetch_page(f"{m.HANOI_URL}/{m.CATEGORY_URL_SUFFIX[category]}")
+        m.with_sidebar(html)
+        reasons = {}
+        chunks = m.split_listing_chunks(html)
+        parsed = [m.parse_listing_chunk(lid, href, chunk, category, page_district="Hà Nội", reasons=reasons)
+                  for lid, href, chunk in chunks]
+        return chunks, [p for p in parsed if p], reasons
+    return fetch
+
+
 # Name -> what to fetch. tools/capture_sources.py runs these live.
 CHECKS = {
     "mogi.vn Cầu Giấy apartments": district_page("Quận Cầu Giấy", "quan-cau-giay", "Căn hộ / Chung cư"),
@@ -32,6 +46,8 @@ CHECKS = {
     # Huyện Thanh Trì's page is gone from mogi.vn (it redirects to the
     # nationwide page); Hoàng Mai, next to it, stands in for an outer district.
     "mogi.vn Hoàng Mai houses": district_page("Quận Hoàng Mai", "quan-hoang-mai", "Nhà"),
+    "mogi.vn Hà Nội apartments": hanoi_page("Căn hộ / Chung cư"),
+    "mogi.vn Hà Nội houses": hanoi_page("Nhà"),
 }
 
 
@@ -64,6 +80,12 @@ class SavedSources(source_samples.SampleTestCase):
 
     def test_hoang_mai_houses(self):
         self.assert_page("mogi.vn Hoàng Mai houses")
+
+    def test_hanoi_apartments(self):
+        self.assert_page("mogi.vn Hà Nội apartments")
+
+    def test_hanoi_houses(self):
+        self.assert_page("mogi.vn Hà Nội houses")
 
 
 if __name__ == "__main__":
