@@ -82,5 +82,16 @@ class FetchRetry(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
 
 
+class RetiredDistricts(unittest.TestCase):
+    def test_redirect_to_nationwide_page_is_detected(self):
+        self.assertTrue(emailer.redirected_off_district("https://mogi.vn/mua-nha", "huyen-thanh-tri"))
+        self.assertFalse(emailer.redirected_off_district(
+            "https://mogi.vn/ha-noi/quan-hoang-mai/mua-nha?cp=2", "quan-hoang-mai"))
+        self.assertFalse(emailer.redirected_off_district(None, "quan-hoang-mai"))
+
+    def test_thanh_tri_not_fetched(self):
+        self.assertNotIn("huyen-thanh-tri", [slug for _n, slug in emailer.HANOI_DISTRICT_SLUGS])
+
+
 if __name__ == "__main__":
     unittest.main()

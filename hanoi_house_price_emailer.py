@@ -78,6 +78,7 @@ import re
 import sys
 import time
 import unicodedata
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, date, timezone
 from html import escape
 
@@ -162,7 +163,10 @@ HANOI_DISTRICT_SLUGS = [
     ("Huyện Đông Anh", "huyen-dong-anh"),
     ("Huyện Gia Lâm", "huyen-gia-lam"),
     ("Huyện Sóc Sơn", "huyen-soc-son"),
-    ("Huyện Thanh Trì", "huyen-thanh-tri"),
+    # Huyện Thanh Trì is gone: since Dec 2026 mogi.vn's huyen-thanh-tri pages
+    # redirect to its nationwide page (mostly TPHCM listings), so every
+    # listing there was dropped as "other city". Any district page that
+    # redirects away like that is now skipped (see fetch_category_listings).
     ("Huyện Hoài Đức", "huyen-hoai-duc"),
     ("Huyện Chương Mỹ", "huyen-chuong-my"),
     ("Huyện Đan Phượng", "huyen-dan-phuong"),
@@ -361,7 +365,7 @@ def hash_data(data):
 FETCH_RETRY_DELAY_SECONDS = 5
 
 
-def fetch_page(url, attempts=2):
+def fetch_page_response(url, attempts=2):
     """GET a page. A timeout, a dropped connection or a 429/5xx answer is
     retried once after a short wait, so one slow page doesn't make a whole
     district disappear from the email. (Retries and the TLS fallback live in
@@ -370,7 +374,20 @@ def fetch_page(url, attempts=2):
         url, headers=HEADERS, timeout=15, attempts=attempts,
         wait=lambda attempt, resp: FETCH_RETRY_DELAY_SECONDS,
         verify=certifi.where(), insecure_fallback=ALLOW_INSECURE_SSL_FALLBACK,
-    ).text
+    )
+
+
+def fetch_page(url, attempts=2):
+    return fetch_page_response(url, attempts=attempts).text
+
+
+def redirected_off_district(final_url, slug):
+    """True when a district page was redirected somewhere that isn't that
+    district (mogi.vn sends retired districts to its nationwide page)."""
+    if not final_url:
+        return False
+    path = urlparse(final_url).path
+    return not path.startswith(f"/ha-noi/{slug}/")
 
 
 def parse_posted_date(text, today=None):
@@ -692,11 +709,16 @@ def fetch_category_listings(category, age_cutoff=None):
             if listings:  # be polite between requests, skip delay before the very first
                 time.sleep(PAGE_REQUEST_DELAY_SECONDS)
             try:
-                html = fetch_page(url)
+                resp = fetch_page_response(url)
             except requests.RequestException as e:
                 print(f"  [{category}] failed to fetch {district_name} p{district_page} ({url}): {e}",
                       file=sys.stderr)
                 break
+            if redirected_off_district(getattr(resp, "url", None), slug):
+                print(f"  [{category}] {district_name}: mogi.vn has no page for this district any more "
+                      f"(it opens {resp.url}) - skipping district", file=sys.stderr)
+                break
+            html = resp.text
 
             chunks = split_listing_chunks(html)
             if not chunks:

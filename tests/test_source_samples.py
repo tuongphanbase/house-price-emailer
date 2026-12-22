@@ -29,7 +29,9 @@ def district_page(district, slug, category):
 CHECKS = {
     "mogi.vn Cầu Giấy apartments": district_page("Quận Cầu Giấy", "quan-cau-giay", "Căn hộ / Chung cư"),
     "mogi.vn Cầu Giấy houses": district_page("Quận Cầu Giấy", "quan-cau-giay", "Nhà"),
-    "mogi.vn Thanh Trì houses": district_page("Huyện Thanh Trì", "huyen-thanh-tri", "Nhà"),
+    # Huyện Thanh Trì's page is gone from mogi.vn (it redirects to the
+    # nationwide page); Hoàng Mai, next to it, stands in for an outer district.
+    "mogi.vn Hoàng Mai houses": district_page("Quận Hoàng Mai", "quan-hoang-mai", "Nhà"),
 }
 
 
@@ -60,17 +62,8 @@ class SavedSources(source_samples.SampleTestCase):
     def test_cau_giay_houses(self):
         self.assert_page("mogi.vn Cầu Giấy houses")
 
-    def test_thanh_tri_houses(self):
-        # Known problem (Dec 21, 2026): mogi.vn sends this district's address
-        # to its nationwide page, so every listing is dropped as another
-        # city. Warn until the district gets a working address; any other
-        # failure here still fails.
-        chunks, listings, reasons = self.run_check("mogi.vn Thanh Trì houses")
-        if chunks and reasons.get("other city", 0) >= len(chunks) * 0.7:
-            print("::warning::mogi.vn Thanh Trì: page shows listings from all over Vietnam, "
-                  "not Thanh Trì (known problem)", file=sys.stderr)
-            self.skipTest("Thanh Trì page is the nationwide page (known problem)")
-        self.assert_page("mogi.vn Thanh Trì houses")
+    def test_hoang_mai_houses(self):
+        self.assert_page("mogi.vn Hoàng Mai houses")
 
 
 if __name__ == "__main__":
