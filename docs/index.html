@@ -84,6 +84,7 @@
     </div>
   </div>
   <div class="kpi-strip"><div class="kpi"><div class="kpi-value">42</div><div class="kpi-label">Tổng số tin</div></div><div class="kpi"><div class="kpi-value">1 tỷ 990 triệu</div><div class="kpi-label">Căn hộ / Chung cư rẻ nhất</div></div><div class="kpi"><div class="kpi-value">300 triệu</div><div class="kpi-label">Nhà rẻ nhất</div></div><div class="kpi"><div class="kpi-value">42/42</div><div class="kpi-label">Có vị trí trên bản đồ</div></div></div>
+  <section id="history" hidden></section>
   
 <section>
   <h2><span class="pill">Bản đồ</span> <span class="muted">42/42 tin có vị trí - số trên bản đồ khớp với số trên mỗi tin bên dưới</span></h2>
@@ -679,5 +680,7 @@ document.addEventListener('DOMContentLoaded', function() {
     Nguồn: từng tin đăng thực tế trên Mogi.vn (không phải giá trung bình) · Trang tự động, chỉ mang tính tham khảo, không phải lời khuyên đầu tư.
   </footer>
 </div>
+<script src="../emailer-dashboard/botchart.js"></script>
+<script>if(window.BotChart) BotChart.mount(document.getElementById('history'), {repo: 'house-price-emailer'});</script>
 </body>
 </html>

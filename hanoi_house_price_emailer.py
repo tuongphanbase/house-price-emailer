@@ -1304,11 +1304,14 @@ document.addEventListener('DOMContentLoaded', function() {{
     </div>
   </div>
   <div class="kpi-strip">{kpi_html}</div>
+  <section id="history" hidden></section>
   {body}
   <footer>
     Nguồn: từng tin đăng thực tế trên Mogi.vn (không phải giá trung bình) · Trang tự động, chỉ mang tính tham khảo, không phải lời khuyên đầu tư.
   </footer>
 </div>
+<script src="../emailer-dashboard/botchart.js"></script>
+<script>if(window.BotChart) BotChart.mount(document.getElementById('history'), {{repo: 'house-price-emailer'}});</script>
 </body>
 </html>"""
 
@@ -1979,6 +1982,9 @@ def cmd_build():
     market_history.record_counts(history, counts, _today_str())
     market_history.prune(history, known, _today_str())
     market_history.save(history)
+    ceiling = f" dưới {format_price(MAX_PRICE_TRIEU)}" if MAX_PRICE_TRIEU > 0 else ""
+    market_history.save_page(os.path.join("docs", "chart.json"), history, listings + repeats,
+                             [cat for cat, _ in CATEGORIES], ceiling, _today_str())
 
     # Listings were fetched but every one was already sent (or filtered out):
     # send nothing and leave the GitHub Page showing the last listings,

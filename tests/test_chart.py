@@ -132,6 +132,23 @@ class EmailTest(unittest.TestCase):
         msg = send.call_args[0][0]
         self.assertEqual([p["Content-ID"] for p in msg.walk() if p.get_content_type() == "image/png"], ["<housechart>"])
 
+    def test_page_chart_on_every_run(self):
+        with mock.patch.object(mh, "CHART_DAYS", 36500):
+            self.build()
+            with open("docs/chart.json", encoding="utf-8") as f:
+                titles = [p["title"] for p in json.load(f)["panels"]]
+            self.assertIn("Giá rao nhà", titles)
+            self.assertIn("Căn góc số 0 đường Lĩnh Nam", titles)
+            os.remove("docs/chart.json")
+            self.build()  # nothing new to send: the page chart is still written
+        with open("email/meta.json") as f:
+            self.assertFalse(json.load(f)["send"])
+        self.assertTrue(os.path.exists("docs/chart.json"))
+        with open("docs/index.html", encoding="utf-8") as f:
+            page = f.read()
+        self.assertIn('<section id="history" hidden></section>', page)
+        self.assertIn("{repo: 'house-price-emailer'}", page)
+
     def test_second_run_of_the_day_keeps_the_count_and_sends_nothing(self):
         self.build()
         self.build()

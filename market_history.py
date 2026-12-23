@@ -113,9 +113,9 @@ def prune(history, known_ids, today):
     history["homes"] = {lid: steps for lid, steps in history["homes"].items() if lid in known_ids}
 
 
-def chart(history, listings, categories, ceiling_text, today):
-    """botchart.email_chart()'s {"png", "html", "text"} for the email.
-    listings: the homes in this email."""
+def panels(history, listings, categories, ceiling_text, today):
+    """(panels, note): the price index and listing count of each category,
+    then the homes in listings whose asking price changed most recently."""
     days = sorted(history["days"].items())
     panels = []
     for category in categories:
@@ -140,4 +140,22 @@ def chart(history, listings, categories, ceiling_text, today):
     panels += [panel for _, panel in changed[:CHART_HOMES]]
     note = ("Giá rao: ngày đầu là 100, chỉ so giá của cùng một căn với chính nó, "
             "nên tin mới đăng hay hết hạn không làm số này đổi.")
-    return botchart.email_chart("housechart", panels, note=note)
+    return panels, note
+
+
+def chart(history, listings, categories, ceiling_text, today):
+    """botchart.email_chart()'s {"png", "html", "text"} for the email.
+    listings: the homes in this email."""
+    rows, note = panels(history, listings, categories, ceiling_text, today)
+    return botchart.email_chart("housechart", rows, note=note)
+
+
+def save_page(path, history, listings, categories, ceiling_text, today):
+    """The same chart for the GitHub Page (docs/chart.json), on every run, with
+    every home still listed. Written only when it changes; never stops the run."""
+    try:
+        rows, note = panels(history, listings, categories, ceiling_text, today)
+        return botchart.save_page(path, rows, note=note)
+    except Exception as e:  # noqa: BLE001
+        print(f"Could not update {path}: {e}")
+        return False
