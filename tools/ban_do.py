@@ -36,6 +36,8 @@ MILESTONES = [
 ]
 
 CARD_LINK = re.compile(r'class="card-body-link" href="([^"]+)"')
+# A card whose address carried a phone number has no link, only the listing id.
+CARD_ID = re.compile(r'class="card-body-link" data-id="(\d+)"')
 CARD_META = re.compile(r'<div class="card-meta[^"]*">(.*?)</div>', re.S)
 CARD_TITLE = re.compile(r'<div class="card-title">(.*?)</div>', re.S)
 CARD_PRICE = re.compile(r'<div class="price">(.*?)</div>', re.S)
@@ -92,17 +94,18 @@ def read_page(page, seen):
     found = {}
     for card in page.split('<div class="card">')[1:]:
         link, title, price = CARD_LINK.search(card), CARD_TITLE.search(card), CARD_PRICE.search(card)
+        bare = None if link else CARD_ID.search(card)
         meta = [text(m) for m in CARD_META.findall(card)]
-        if not (link and title and price and meta):
+        if not ((link or bare) and title and price and meta):
             continue
-        url = html.unescape(link.group(1))
-        lid = re.search(r"-id(\d+)/?$", url)
+        url = html.unescape(link.group(1)) if link else ""
+        lid = re.search(r"-id(\d+)/?$", url) if link else bare
         value = price_trieu(text(price.group(1)))
-        if not lid or value is None or not url.startswith("https://mogi.vn/"):
+        if not lid or value is None or (link and not url.startswith("https://mogi.vn/")):
             continue
         facts = [p.strip() for p in meta[0].split("·")]
-        home = {"id": lid.group(1), "url": url, "ten": clean_title(text(title.group(1))),
-                "muc": "canho" if "/mua-can-ho" in url else "nha", "quan": facts[0], "gia": value}
+        home = {"id": lid.group(1), "url": url or None, "ten": clean_title(text(title.group(1))),
+                "muc": muc(url, card), "quan": facts[0], "gia": value}
         for fact in facts[1:]:
             m = re.fullmatch(r"([\d.,]+)\s*(m²|m2|PN|WC)", fact)
             if m:
@@ -113,6 +116,14 @@ def read_page(page, seen):
             home["dang"] = posted
         found[home["id"]] = home
     return found
+
+
+def muc(url, card):
+    """canho or nha. Without an address, the old pages' gallery links tell."""
+    if url:
+        return "canho" if "/mua-can-ho" in url else "nha"
+    kind = re.search(r'data-kind="(canho|nha)"', card)
+    return kind.group(1) if kind else ("canho" if "/mua-can-ho" in card else "nha")
 
 
 def observe(homes, home, day):

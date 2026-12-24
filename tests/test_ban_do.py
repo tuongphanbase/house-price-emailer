@@ -38,6 +38,14 @@ class BanDo(unittest.TestCase):
         self.assertNotIn("url", tin["1"])
         self.assertTrue(tin["2"]["url"].endswith("tin-id2"))
 
+    def test_a_card_without_a_link_is_still_read(self):
+        bare = card("7", "4 tỷ").replace(
+            '<a class="card-body-link" href="https://mogi.vn/quan-hoang-mai/mua-can-ho-chung-cu/tin-id7">',
+            '<div class="card-body-link" data-id="7" data-kind="canho">').replace("</a></div>", "</div></div>")
+        home = build([("2026-12-24", [bare])])["tin"][0]
+        self.assertEqual((home["id"], home["muc"], home["gia"]), ("7", "canho", [["2026-12-24", 4000.0]]))
+        self.assertNotIn("url", home)
+
     def test_price_steps_and_last_seen(self):
         data = build([("2026-10-07", [card("1", "4 tỷ 960 triệu")]), ("2026-10-08", []),
                       ("2026-10-09", [card("1", "4 tỷ 960 triệu")]), ("2026-10-20", [card("1", "4 tỷ 400 triệu")])],

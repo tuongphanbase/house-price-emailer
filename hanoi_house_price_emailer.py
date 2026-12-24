@@ -257,6 +257,32 @@ MINI_APARTMENT_HINT_MAX_AREA = 30  # m2
 # only ever sells in the tỷ range) - the title itself was the tell, not
 # just the price.
 SPAM_REPEATED_CHAR_RE = re.compile(r"(.)\1{4,}")
+# A seller's phone number, as sellers write it in titles - and mogi.vn copies
+# the title, number included, into the listing's address. Same pattern as
+# tools/ban_do.py. Neither the number nor an address carrying it goes on the
+# page or in the email.
+PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)(?:[ .\-]*\d){8,10}(?!\d)")
+
+
+def public_link(listing):
+    """The listing's mogi.vn address, or None when it carries a phone number."""
+    url = listing.get("url") or ""
+    return None if not url or PHONE_RE.search(url) else url
+
+
+def public_title(listing):
+    """The title without phone numbers in it."""
+    title = listing.get("title") or ""
+    if not PHONE_RE.search(title):
+        return title or "(không có tiêu đề)"
+    title = PHONE_RE.sub(" ", title)
+    title = re.sub(r"\s+([,.])", r"\1", " ".join(title.split())).strip(" -–,._")
+    return title or "(không có tiêu đề)"
+
+
+def wrap_link(href, inner, attrs=""):
+    """<a href=...>inner</a>, or just inner when there is no address."""
+    return f'<a href="{escape(href)}"{attrs}>{inner}</a>' if href else inner
 TY_TRIEU_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*tỷ(?:\s*(\d+(?:[.,]\d+)?)\s*triệu)?")
 TRIEU_ONLY_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*triệu")
 
@@ -1020,7 +1046,7 @@ def build_listing_card_html(l):
     map_link = f"https://www.google.com/maps?q={l['lat']},{l['lon']}" if l.get("lat") is not None else None
 
     def link_for(img):
-        return map_link if (map_image_url and img == map_image_url and map_link) else l["url"]
+        return map_link if (map_image_url and img == map_image_url and map_link) else public_link(l)
 
     if images:
         if len(images) == 1:
@@ -1028,7 +1054,7 @@ def build_listing_card_html(l):
                 f'<img src="{escape(images[0])}" alt="" '
                 f'style="max-width:100%;height:auto;display:block;border-radius:10px 10px 0 0;">'
             )
-            image_row = f'<tr><td colspan="2" style="padding:0;"><a href="{escape(link_for(images[0]))}" style="display:block;">{img_html}</a></td></tr>'
+            image_row = f'<tr><td colspan="2" style="padding:0;">{wrap_link(link_for(images[0]), img_html, ' style="display:block;"')}</td></tr>'
         else:
             # Horizontally-scrollable strip for multiple photos - fixed
             # height with auto width per image keeps each photo's natural
@@ -1038,9 +1064,10 @@ def build_listing_card_html(l):
             # in some clients (e.g. Outlook desktop) to a static row -
             # not catastrophic, just loses the scroll interaction there.
             thumbs = "".join(
-                f'<a href="{escape(link_for(img))}"><img src="{escape(img)}" alt="" '
-                f'style="height:180px;width:auto;display:inline-block;border-radius:8px;'
-                f'margin-right:8px;vertical-align:top;"></a>'
+                wrap_link(link_for(img),
+                          f'<img src="{escape(img)}" alt="" '
+                          f'style="height:180px;width:auto;display:inline-block;border-radius:8px;'
+                          f'margin-right:8px;vertical-align:top;">')
                 for img in images
             )
             image_row = f"""
@@ -1055,7 +1082,7 @@ def build_listing_card_html(l):
 {image_row}
 <tr>
   <td colspan="2" style="padding:14px 16px 4px;vertical-align:top;">
-    <a href="{escape(l['url'])}" class="email-text" style="color:#1D2129;text-decoration:none;font-weight:600;font-size:15px;line-height:1.4;">{escape(l['title'])}</a><br>
+    {wrap_link(public_link(l), f'<span class="email-text" style="color:#1D2129;font-weight:600;font-size:15px;line-height:1.4;">{escape(public_title(l))}</span>', ' style="text-decoration:none;"')}<br>
     <span class="email-muted" style="color:#596170;font-size:13px;line-height:1.6;">{district_str} · {detail_str}</span><br>
     <span class="email-muted" style="color:#6E7581;font-size:12px;">đăng {posted_str}</span>
   </td>
@@ -1109,13 +1136,21 @@ def build_listing_card_page_html(l):
     map_link = f"https://www.google.com/maps?q={l['lat']},{l['lon']}" if l.get("lat") is not None else None
 
     def link_for(img):
-        return map_link if (map_image_url and img == map_image_url and map_link) else l["url"]
+        return map_link if (map_image_url and img == map_image_url and map_link) else public_link(l)
 
     number_badge = f'<span class="map-number-badge">#{l["map_number"]}</span> ' if l.get("map_number") else ""
+    link = public_link(l)
+    if link:
+        body_open = f'<a class="card-body-link" href="{escape(link)}" target="_blank" rel="noopener">'
+        body_close = "</a>"
+    else:
+        # data-id lets tools/ban_do.py follow the listing without its address.
+        body_open, body_close = (f'<div class="card-body-link" data-id="{escape(str(l.get("id", "")))}" '
+                     f'data-kind="{"canho" if l.get("category") == "Căn hộ / Chung cư" else "nha"}">'), "</div>"
 
     if images:
         gallery_html = "".join(
-            f'<a href="{escape(link_for(img))}" target="_blank" rel="noopener"><img src="{escape(img)}" alt="" loading="lazy"></a>'
+            wrap_link(link_for(img), f'<img src="{escape(img)}" alt="" loading="lazy">', ' target="_blank" rel="noopener"')
             for img in images
         )
         gallery_html = f'<div class="gallery">{gallery_html}</div>'
@@ -1125,15 +1160,15 @@ def build_listing_card_page_html(l):
     return f"""
 <div class="card">
   {gallery_html}
-  <a class="card-body-link" href="{escape(l['url'])}" target="_blank" rel="noopener">
+  {body_open}
     <div class="card-body">
-      <div class="card-title">{number_badge}{escape(l['title'])}</div>
+      <div class="card-title">{number_badge}{escape(public_title(l))}</div>
       <div class="card-meta">{district_str} · {detail_str}</div>
       <div class="card-meta faint">đăng {posted_str}</div>
       {warning_html}
       <div class="price">{price_str}</div>
     </div>
-  </a>
+  {body_close}
 </div>"""
 
 
@@ -1159,8 +1194,8 @@ def build_github_page_html(listings, timestamp):
     map_markers_json = json.dumps([
         {
             "lat": l["lat"], "lon": l["lon"], "number": l["map_number"],
-            "title": l["title"], "price": format_price(l["price_trieu"]),
-            "url": l["url"], "category": l["category"],
+            "title": public_title(l), "price": format_price(l["price_trieu"]),
+            "url": public_link(l) or "", "category": l["category"],
         }
         for l in geocoded
     ], ensure_ascii=False)
@@ -1197,7 +1232,7 @@ document.addEventListener('DOMContentLoaded', function() {{
     const marker = L.marker([m.lat, m.lon], {{icon: label}}).addTo(map);
     marker.bindPopup(
       '<strong>#' + m.number + ' - ' + m.title.replace(/</g, '&lt;') + '</strong><br>' +
-      m.price + '<br><a href="' + m.url + '" target="_blank" rel="noopener">Xem tin</a>'
+      m.price + (m.url ? '<br><a href="' + m.url + '" target="_blank" rel="noopener">Xem tin</a>' : '')
     );
     bounds.push([m.lat, m.lon]);
   }});
@@ -1412,9 +1447,10 @@ def build_plain_text(listings, timestamp, chart=None):
             detail_str = ", ".join(details) if details else "—"
             district_str = l["district"] or "Khong ro quan/huyen"
             posted_str = l["posted_label"] or "?"
-            lines.append(f"  {l['title']}")
+            lines.append(f"  {public_title(l)}")
             lines.append(f"    {district_str} | {detail_str} | {format_price(l['price_trieu'])} | dang {posted_str}")
-            lines.append(f"    {l['url']}")
+            if public_link(l):
+                lines.append(f"    {public_link(l)}")
             warnings = flag_suspicious(l)
             if warnings:
                 lines.append(f"    !! CAN KIEM TRA: {'; '.join(warnings)}")
