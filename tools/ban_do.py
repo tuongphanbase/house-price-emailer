@@ -167,6 +167,8 @@ def classify(homes):
     seen = []
     for home in listed:
         home.pop("bo", None)
+        if PHONE.search(home.get("url", "")):  # mogi.vn chép cả số điện thoại trong tiêu đề vào đường dẫn
+            del home["url"]
         home["loai"], home["co"] = home["muc"], []
         if home["muc"] == "nha" and APARTMENT.search(home["ten"]):
             home["loai"] = "canho"

@@ -32,6 +32,12 @@ class BanDo(unittest.TestCase):
         self.assertEqual(ban_do.clean_title("Nhà +84 912 345 678"), "Nhà")
         self.assertEqual(ban_do.clean_title("CT1B, 54m2, giá 3750000000"), "CT1B, 54m2, giá 3750000000")
 
+    def test_a_link_with_a_phone_number_is_left_out(self):
+        page = card("1", "4 tỷ").replace("tin-id1", "can-60m-4-ty-co-so-083-848-9898-id1") + card("2", "3 tỷ")
+        tin = {t["id"]: t for t in build([("2026-10-07", [page])])["tin"]}
+        self.assertNotIn("url", tin["1"])
+        self.assertTrue(tin["2"]["url"].endswith("tin-id2"))
+
     def test_price_steps_and_last_seen(self):
         data = build([("2026-10-07", [card("1", "4 tỷ 960 triệu")]), ("2026-10-08", []),
                       ("2026-10-09", [card("1", "4 tỷ 960 triệu")]), ("2026-10-20", [card("1", "4 tỷ 400 triệu")])],

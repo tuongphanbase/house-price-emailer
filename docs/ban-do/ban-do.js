@@ -97,6 +97,7 @@ function veBanDo() {
   for (let i = 0; i < 5; i++) defs.append(ve("pattern", { id: "soc" + i, width: 7, height: 7, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
     ve("rect", { width: 7, height: 7, style: "fill:var(--bg)" }), ve("rect", { width: 2.6, height: 7, style: `fill:var(--c${i})` })));
   const hinh = ve("g"), tren = ve("g"), chu = ve("g");
+  const nhan = []; // chữ đặt sau cùng, để hai tên quận không đè lên nhau
   for (const q of vung) {
     const r = tom(loc(xem.ngay, q.ten)), it = r && r.n < DU_TIN, b = r && bac(r.v);
     const { vong, c } = nho.hinh.get(q), chon = xem.quan && khoa(xem.quan) === khoa(q.ten);
@@ -114,7 +115,21 @@ function veBanDo() {
       else if (vua && c.d > 12) dong.push([ten], [giaM2(r.v), "v"]);
       else if (c.d > 8) dong.push([giaM2(r.v), "v"]);
     } else if (c.rong >= ten.length * 6.4 && c.d > 9) dong.push([ten]);
-    if (!dong.length) continue;
+    if (dong.length) nhan.push({ c, dong, r, it, b, ten: q.ten });
+  }
+  const o = [], rongChu = ([w, k]) => w.length * (k ? 8.6 : 6.2);
+  const hop = ({ c }, d) => { const w = Math.max(...d.map(rongChu)) / 2, h = d.length * 7.5; return [c.x - w, c.y - h, c.x + w, c.y + h]; };
+  const trung = a => o.some(b => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]);
+  const gia = d => d.filter(x => x[1]);
+  // Số giá của mọi quận giữ chỗ trước, rồi mới tới tên quận nào còn chỗ.
+  for (const n of nhan) if (n.r) o.push(n.o = hop(n, gia(n.dong)));
+  for (const n of nhan) {
+    if (n.o) o.splice(o.indexOf(n.o), 1);
+    let dong = [n.dong, n.dong.slice(0, 2), gia(n.dong)].find(d => d.length && !trung(hop(n, d)));
+    if (!dong && n.r) dong = gia(n.dong);
+    if (!dong) continue;
+    o.push(hop(n, dong));
+    const { c, r, it, b } = n;
     const t = ve("text", { class: "lab" + (!r ? " none" : it ? " few" : "") });
     if (r && !it) { t.style.fill = `var(--t${b})`; t.style.stroke = `var(--c${b})`; }
     dong.forEach(([w, k], i) => t.append(ve("tspan", { x: c.x.toFixed(1), y: (c.y + 4 + (i - (dong.length - 1) / 2) * 15).toFixed(1), ...(k ? { class: k } : {}) }, w)));
@@ -137,13 +152,13 @@ function veChuGiai() {
 function dong(t) {
   const tong = moc(dl.den) - moc(dl.tu) || 1, vt = d => Math.max(0, Math.min(100, (moc(d) - moc(dl.tu)) / tong * 100));
   const g = giaNgay(t, xem.ngay < t.tu ? t.tu : xem.ngay > t.den ? t.den : xem.ngay), dau = t.gia[0][1];
-  const ct = [!xem.quan && ngan(t.quan), t.dt && so(t.dt, 1) + " m²", t.pn && t.pn + " PN", t.dang && "đăng " + ngay(t.dang)].filter(Boolean).join(" · ");
+  const ct = [!xem.quan && ngan(t.quan), t.dt && so(t.dt, 1) + " m²", t.pn && t.pn + " PN", t.dang && t.dang <= xem.ngay && "đăng " + ngay(t.dang)].filter(Boolean).join(" · ");
   const thanh = the("div", { class: "strip", title: `Bot thấy từ ${ngay(t.tu)} đến ${ngay(t.den)}` });
   const doan = the("i"); doan.style.left = vt(t.tu) + "%"; doan.style.width = Math.max(1, vt(t.den) - vt(t.tu)) + "%"; thanh.append(doan);
   t.gia.slice(1).forEach(([d]) => { const x = the("i", { class: "step" }); x.style.left = vt(d) + "%"; thanh.append(x); });
   const nay = the("i", { class: "now" }); nay.style.left = `calc(${vt(xem.ngay)}% - ${vt(xem.ngay) / 50}px)`; thanh.append(nay);
   return the("li", {},
-    the("a", { href: t.url, target: "_blank", rel: "noopener" }, t.ten),
+    t.url ? the("a", { href: t.url, target: "_blank", rel: "noopener" }, t.ten) : the("span", { class: "ten" }, t.ten),
     the("div", { class: "r" }, t.bo || !t.dt ? tien(g) : giaM2(g / t.dt) + " tr/m²", !t.bo && t.dt ? the("small", {}, tien(g)) : null),
     the("div", { class: "m" }, ct),
     g !== dau && the("div", { class: "m" }, the("b", {}, `${g < dau ? "Giảm" : "Tăng"} từ ${tien(dau)} ngày ${ngay(t.gia.filter(x => x[0] <= xem.ngay).at(-1)[0])}`)),
