@@ -27,13 +27,13 @@ class BanDo(unittest.TestCase):
                          ("Quận Hoàng Mai", 70.5, 2, 1, "2026-09-01", [["2026-10-07", 4180.0]]))
 
     def test_title_loses_phone_numbers_and_emoji_but_keeps_prices(self):
-        self.assertEqual(ban_do.clean_title("#9 🌟Căn 60m, 4 tỷ, có sổ - 083 848  9898"), "Căn 60m, 4 tỷ, có sổ")
+        self.assertEqual(ban_do.clean_title("#9 🌟Căn 60m, 4 tỷ, có sổ - 090 000  0000"), "Căn 60m, 4 tỷ, có sổ")
         self.assertEqual(ban_do.clean_title("Gọi 0912.345.678 nhà 40m2"), "Gọi nhà 40m2")
         self.assertEqual(ban_do.clean_title("Nhà +84 912 345 678"), "Nhà")
         self.assertEqual(ban_do.clean_title("CT1B, 54m2, giá 3750000000"), "CT1B, 54m2, giá 3750000000")
 
     def test_a_link_with_a_phone_number_is_left_out(self):
-        page = card("1", "4 tỷ").replace("tin-id1", "can-60m-4-ty-co-so-083-848-9898-id1") + card("2", "3 tỷ")
+        page = card("1", "4 tỷ").replace("tin-id1", "can-60m-4-ty-co-so-090-000-0000-id1") + card("2", "3 tỷ")
         tin = {t["id"]: t for t in build([("2026-10-07", [page])])["tin"]}
         self.assertNotIn("url", tin["1"])
         self.assertTrue(tin["2"]["url"].endswith("tin-id2"))

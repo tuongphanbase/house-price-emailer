@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_settings import load  # noqa: E402
 
 emailer = load()
-PHONE_URL = "/quan-cau-giay/mua-can-ho-chung-cu/chung-cu-can-2-ngu-60m-4-ty-co-so-083-848-9898-id22750863"
+PHONE_URL = "/quan-cau-giay/mua-can-ho-chung-cu/chung-cu-can-2-ngu-60m-4-ty-co-so-090-000-0000-id22750863"
 PLAIN_URL = "/quan-cau-giay/mua-can-ho-chung-cu/can-ho-dep-60m-id22750864"
 
 
@@ -27,13 +27,13 @@ def listing(href, title):
 
 class PhoneLinks(unittest.TestCase):
     def setUp(self):
-        self.phone = listing(PHONE_URL, "Chung cư Căn 2 Ngủ, 60m, 4 tỷ, có sổ - 083 848  9898")
+        self.phone = listing(PHONE_URL, "Chung cư Căn 2 Ngủ, 60m, 4 tỷ, có sổ - 090 000  0000")
         self.plain = listing(PLAIN_URL, "Căn hộ đẹp 60m")
 
     def assertNoPhone(self, text):
-        self.assertNotIn("083-848", text)
-        self.assertNotIn("083 848", text)
-        self.assertNotIn("9898", text)
+        self.assertNotIn("090-000-0000", text)
+        self.assertNotIn("090 000", text)
+        self.assertNotIn("0900000000", text)
 
     def test_helpers(self):
         self.assertIsNone(emailer.public_link(self.phone))
