@@ -1054,7 +1054,8 @@ def build_listing_card_html(l):
                 f'<img src="{escape(images[0])}" alt="" '
                 f'style="max-width:100%;height:auto;display:block;border-radius:10px 10px 0 0;">'
             )
-            image_row = f'<tr><td colspan="2" style="padding:0;">{wrap_link(link_for(images[0]), img_html, ' style="display:block;"')}</td></tr>'
+            block = ' style="display:block;"'
+            image_row = f'<tr><td colspan="2" style="padding:0;">{wrap_link(link_for(images[0]), img_html, block)}</td></tr>'
         else:
             # Horizontally-scrollable strip for multiple photos - fixed
             # height with auto width per image keeps each photo's natural
