@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Bản đồ giá nhà Hà Nội</title>
+<meta name="claude:search" content="Bản đồ quận, huyện Hà Nội tô màu theo giá rao mỗi mét vuông của căn hộ và nhà từ 5 tỷ trở xuống trên mogi.vn. Người xem chọn căn hộ hay nhà, bấm một quận để xem từng tin, kéo thanh ngày để xem lại các ngày trước, và đọc bảng so giá đầu kỳ với ngày đang xem. Nền trắng, một màu xanh, kiểu ứng dụng làm việc.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="ban-do.css?v=1">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Bản đồ giá nhà Hà Nội</h1>
+    <p class="soft">Giá rao của căn hộ và nhà từ 5 tỷ trở xuống trên mogi.vn. Đây không phải giá bán, cũng không phải mặt bằng giá của cả quận, vì căn trên 5 tỷ không có ở đây.</p>
+  </div>
+  <p id="moi" class="fresh" role="status">Đang tải số liệu…</p>
+</header>
+
+<div class="tools">
+  <div class="seg" id="loai" role="group" aria-label="Loại nhà">
+    <button type="button" data-loai="canho" aria-pressed="true">Căn hộ</button>
+    <button type="button" data-loai="nha" aria-pressed="false">Nhà</button>
+  </div>
+  <div class="seg" id="khung" role="group" aria-label="Khung bản đồ">
+    <button type="button" data-khung="gan" aria-pressed="true">Khu có tin</button>
+    <button type="button" data-khung="ca" aria-pressed="false">Cả Hà Nội</button>
+  </div>
+</div>
+
+<main>
+  <section class="map" aria-label="Bản đồ">
+    <div class="canvas" id="canvas"><svg id="map" role="group" aria-label="Giá rao mỗi mét vuông theo quận, huyện"></svg><div id="tip" hidden></div></div>
+    <div class="legend" id="legend"></div>
+    <div class="time">
+      <div class="timehead"><label for="ngay">Xem ngày <strong id="ngayChu"></strong></label><button type="button" class="link" id="homNay" hidden>Về ngày mới nhất</button></div>
+      <input type="range" id="ngay" min="0" max="1" value="1" step="1">
+      <div class="ends soft"><span id="dau"></span><span id="cuoi"></span></div>
+      <p class="note" id="moc" hidden></p>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Các tin">
+    <div class="phead"><h2 id="pTen"></h2><button type="button" class="link" id="boChon" hidden>Xem tất cả quận</button></div>
+    <div class="figures" id="pSo"></div>
+    <p id="pVi" class="why" aria-live="polite"></p>
+    <ul id="pTin" class="homes"></ul>
+    <details id="pHet"><summary></summary><ul class="homes"></ul></details>
+    <details id="pBo"><summary></summary><ul class="homes"></ul></details>
+  </section>
+</main>
+
+<section class="wide">
+  <h2 id="dTieuDe"></h2>
+  <p id="dTomTat" class="lead"></p>
+  <table class="stack">
+    <thead><tr><th>Quận, huyện</th><th id="thDau" class="r"></th><th id="thNay" class="r"></th><th>Vì sao khác</th></tr></thead>
+    <tbody id="bang"></tbody>
+  </table>
+</section>
+
+<section class="wide about">
+  <h2>Đọc bản đồ này thế nào</h2>
+  <ul>
+    <li><strong>Màu:</strong> giá ở giữa của các tin trong quận, tính bằng giá rao chia cho diện tích ghi trong tin. Quận có dưới 3 tin thì chỉ kẻ sọc, vì một hai căn chưa nói được gì về cả quận.</li>
+    <li><strong>Vị trí:</strong> bot chỉ biết mỗi tin thuộc quận nào, nên trang không đặt từng căn lên bản đồ.</li>
+    <li><strong>Nhà:</strong> diện tích thường là diện tích đất, nên giá mỗi mét vuông của nhà cao hơn căn hộ và không so với căn hộ được.</li>
+    <li><strong>Tin để riêng:</strong> tin có giá hoặc diện tích gõ nhầm và tin đăng lại không được tính. Căn hộ đăng nhầm ở mục Nhà được chuyển về Căn hộ.</li>
+    <li><strong>Ngày:</strong> giữa hai lần bot thấy một tin, trang coi như tin vẫn còn.</li>
+  </ul>
+  <p class="soft credit">Tin rao: mogi.vn, do bot giá nhà đọc. Ranh giới quận, huyện trước tháng 7/2025: <a href="https://github.com/daohoangson/dvhcvn">dvhcvn</a> (GPL-3.0), lấy từ Hệ thống bản đồ hành chính của Cổng thông tin điện tử Chính phủ, đã giản lược.</p>
+</section>
+<script src="ban-do.js?v=1"></script>
+</body>
+</html>
