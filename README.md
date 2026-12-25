@@ -1,5 +1,7 @@
 # Hanoi House/Apartment Listing Emailer (runs on GitHub Actions, no local computer needed)
 
+Live page: https://tuongphanbase.github.io/house-price-emailer/ (bản đồ giá nhà: https://tuongphanbase.github.io/house-price-emailer/ban-do/)
+
 Emails you real, individual house and apartment listings for sale in
 Hanoi — exact asking prices, not district averages — with photos, an AI
 sanity-review pass, and a linked live webpage with an interactive map.
