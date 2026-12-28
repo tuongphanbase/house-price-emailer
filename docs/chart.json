@@ -833,38 +833,6 @@
      20.0
     ]
    ]
-  },
-  {
-   "title": "Chủ cần b.án căn góc Chung…",
-   "detail": "",
-   "value": "4.400 triệu",
-   "change": "▼ -11,3%",
-   "tone": "good",
-   "since": "so với 13/11",
-   "low": "4.400 triệu",
-   "high": "4.960 triệu",
-   "low_word": "thấp nhất",
-   "high_word": "cao nhất",
-   "summary": "Chủ cần b.án căn góc Chung…: 4.400 triệu, ▼ -11,3% so với 13/11 (thấp nhất 4.400 triệu, cao nhất 4.960 triệu)",
-   "step": true,
-   "scale": [
-    4400.0,
-    4960.0
-   ],
-   "points": [
-    [
-     "2026-11-13",
-     4960.0
-    ],
-    [
-     "2026-11-17",
-     4400.0
-    ],
-    [
-     "2026-12-28",
-     4400.0
-    ]
-   ]
   }
  ]
 }
