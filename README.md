@@ -1,5 +1,7 @@
 # Hanoi House/Apartment Listing Emailer (runs on GitHub Actions, no local computer needed)
 
+Live page: https://tuongphanbase.github.io/house-price-emailer/ (bản đồ giá nhà: https://tuongphanbase.github.io/house-price-emailer/ban-do/)
+
 Emails you real, individual house and apartment listings for sale in
 Hanoi — exact asking prices, not district averages — with photos, an AI
 sanity-review pass, and a linked live webpage with an interactive map.
@@ -12,7 +14,13 @@ Runs automatically on a schedule via GitHub Actions.
    for two categories: **Căn hộ / Chung cư** (apartments) and **Nhà**
    (houses). Pages through each district until at least
    `MIN_LISTINGS_PER_CATEGORY` (default 50) listings pass every filter
-   below, or the district list is exhausted.
+   below, or the district list is exhausted. Huyện Thanh Trì no longer has
+   a page on Mogi (it opens the nationwide page), so the bot opens the
+   addresses the Hanoi page links to for it, or else keeps the Thanh Trì
+   listings shown on the Hanoi page itself. A district page that opens some
+   other place is never read; the run gets a `bot-status` warning naming the
+   district. `python tools/check_districts.py` checks every district page
+   (no email), also part of a manual **Check sources** run.
 
 2. **Filters out**:
    - Implausibly low prices (`< MIN_PLAUSIBLE_PRICE_TRIEU`, default 300
@@ -49,7 +57,8 @@ Runs automatically on a schedule via GitHub Actions.
    actually used — shown inline in an amber note so you can eyeball it.
 
    **No repeats**: a listing already emailed is not sent again for
-   `REPEAT_AFTER_DAYS` days (default 7), unless its price drops - then it
+   `REPEAT_AFTER_DAYS` days (default 7; the workflow sets 1, so the first
+   run of each Hanoi day sends the full list again), unless its price drops - then it
    comes back with the old price shown. A run that finds nothing new sends
    no email and leaves the GitHub Page showing the last listings. Both the
    sent list and the price history are kept on the `house-price-state`
@@ -74,6 +83,18 @@ Runs automatically on a schedule via GitHub Actions.
      you can actually see listings' locations relative to each other.
      **Requires GitHub Pages to be enabled**: Settings → Pages → Source:
      "Deploy from a branch" → Branch: `main`, Folder: `/docs`.
+
+8. **Price-history chart**, at the top of the email: for apartments and
+   houses, an asking-price index and the number of homes under the price
+   ceiling over the last 90 days, plus up to two homes whose own price
+   changed. The index starts at 100 and only compares a home with its own
+   earlier price, because the average of the ~30 homes shown jumps whenever
+   one appears or expires (see `market_history.py`). The history is
+   `state/market_history.json` on the `house-price-state` branch. It starts
+   from `market_history_seed.json`, rebuilt from the listing pages in this
+   repo's git history (7 October to 21 December 2026). The image is an inline
+   PNG from `botchart.py` (shared with the other bots, original in
+   `emailer-dashboard`), since Gmail removes SVG.
 
 ## Known limitations / things worth knowing
 
@@ -115,3 +136,7 @@ python hanoi_house_price_emailer.py prepare   # fetch + rule-filter, writes list
 python hanoi_house_price_emailer.py build     # apply AI verdict, fetch photos/maps, build email + page
 python hanoi_house_price_emailer.py send      # send the built email via Gmail SMTP
 ```
+
+## Saved source pages
+
+`tests/fixtures/sources/` holds saved copies of the real pages the bot reads, and `tests/test_source_samples.py` checks the bot still reads them, offline, on every push. The **Check sources** workflow fetches fresh copies every day (no email, no secrets) and turns red when a site changes its layout, before the bot sends a wrong or empty email. Run it by hand with **save** ticked to replace the saved copies; `python tools/capture_sources.py` does the same locally.

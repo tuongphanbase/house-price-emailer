@@ -1,0 +1,55 @@
+name: Update price map
+
+# Chạy sau mỗi lần bot giá nhà chạy xong: gom số liệu bot vừa lưu vào
+# docs/ban-do/tin.json. Không mở mogi.vn, không gửi email, không dùng secret.
+on:
+  workflow_run:
+    workflows: ["Send Hanoi House Price"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ban-do
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out main with its history
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Collect the listings
+        run: python tools/ban_do.py
+
+      - name: Commit when something changed
+        run: |
+          if git diff --quiet -- docs/ban-do/tin.json; then
+            echo "Nothing new."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/ban-do/tin.json
+          git commit -m "Update price map data [skip ci]"
+          for try in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1

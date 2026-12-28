@@ -75,20 +75,20 @@ import math
 import json
 import os
 import re
-import smtplib
-import ssl
 import sys
 import time
 import unicodedata
 from datetime import datetime, timedelta, date, timezone
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from html import escape
+from html import escape, unescape
+from urllib.parse import urljoin, urlparse
 
 import certifi
 import requests
 import urllib3
 from bs4 import BeautifulSoup
+
+import botkit
+import market_history
 
 if os.environ.get("ALLOW_INSECURE_SSL_FALLBACK", "false").lower() == "true":
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -101,6 +101,7 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml",
 }
 EMAIL_DIR = "email"
+CHART_FILE = "chart.png"
 STATE_FILE = os.environ.get("STATE_FILE", "state/last_price.json")
 # A listing already emailed is not sent again for this many days, unless its
 # price drops. Mogi's first page changes slowly, so a one-day memory meant the
@@ -162,7 +163,10 @@ HANOI_DISTRICT_SLUGS = [
     ("Huyện Đông Anh", "huyen-dong-anh"),
     ("Huyện Gia Lâm", "huyen-gia-lam"),
     ("Huyện Sóc Sơn", "huyen-soc-son"),
-    ("Huyện Thanh Trì", "huyen-thanh-tri"),
+    # No page of its own: since Dec 2026 mogi.vn's huyen-thanh-tri pages
+    # redirect to its nationwide page (mostly TPHCM listings). Its listings
+    # are looked for from the Hanoi page instead (see fetch_category_listings).
+    ("Huyện Thanh Trì", None),
     ("Huyện Hoài Đức", "huyen-hoai-duc"),
     ("Huyện Chương Mỹ", "huyen-chuong-my"),
     ("Huyện Đan Phượng", "huyen-dan-phuong"),
@@ -177,6 +181,22 @@ HANOI_DISTRICT_SLUGS = [
 
 CATEGORIES = [(cat, None) for cat in CATEGORY_URL_SUFFIX]
 
+# The communes a district became in Hanoi's July 2025 reorganisation, for the
+# districts that no longer have a page. A listing that gives only one of these
+# ("Xã Ngọc Hồi, Hà Nội") belongs to that district wherever it was found.
+# (Some of them also took in a little of Huyện Thường Tín.)
+NEW_COMMUNES = {
+    "Huyện Thanh Trì": ("Xã Thanh Trì", "Xã Đại Thanh", "Xã Nam Phù", "Xã Ngọc Hồi"),
+}
+COMMUNE_DISTRICT = {c: district for district, communes in NEW_COMMUNES.items() for c in communes}
+
+HANOI_URL = "https://mogi.vn/ha-noi"
+HANOI_CITY_ID = 24  # "cid" in the filterData of every mogi.vn Hanoi page
+CITY_ID_RE = re.compile(r'filterData\s*=\s*\{[^;]*?"cid":\s*(\d+)')
+# The Hanoi page loads its side column (links to its districts) from here.
+SIDEBAR_URL_RE = re.compile(r"TemplateSideBarUrl\s*=\s*'(/template/property_sidebar\?[^'\s]*)'")
+MAX_AREA_LINKS = 6  # links followed for a district without a page
+
 # Every listing's detail-page URL ends in -idNNNNNNN - that ID is used both
 # to find where each listing "starts" in the raw HTML (slicing between
 # consecutive matches) and to dedupe/hash listings run-to-run.
@@ -185,6 +205,12 @@ AREA_RE = re.compile(r"([\d][\d.,]*)\s*m\s*2")
 PN_RE = re.compile(r"(\d+)\s*PN")
 WC_RE = re.compile(r"(\d+)\s*WC")
 DISTRICT_RE = re.compile(r"((?:Quận|Huyện|Thị Xã)(?:\s+\S+){1,3}),\s*Hà Nội")
+# Since Hanoi's July 2025 reorganisation some listings give only the new
+# ward or commune ("Xã Ngọc Hồi, Hà Nội") with no Quận/Huyện. Those used to
+# be dropped (a whole district page could vanish this way), so a
+# "<Phường|Xã> ..., Hà Nội" address is accepted too and the district comes
+# from the district page the listing was found on.
+WARD_ONLY_RE = re.compile(r"((?:Phường|Xã)(?:\s+\S+){1,3}),\s*Hà Nội")
 # Full street-level address, confirmed against a real listing page's
 # structure: "<street>, Phường/Xã <ward>, Quận/Huyện/Thị Xã <district>, Hà
 # Nội". Used for geocoding (see geocode_address) - falls back to just the
@@ -231,6 +257,32 @@ MINI_APARTMENT_HINT_MAX_AREA = 30  # m2
 # only ever sells in the tỷ range) - the title itself was the tell, not
 # just the price.
 SPAM_REPEATED_CHAR_RE = re.compile(r"(.)\1{4,}")
+# A seller's phone number, as sellers write it in titles - and mogi.vn copies
+# the title, number included, into the listing's address. Same pattern as
+# tools/ban_do.py. Neither the number nor an address carrying it goes on the
+# page or in the email.
+PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)(?:[ .\-]*\d){8,10}(?!\d)")
+
+
+def public_link(listing):
+    """The listing's mogi.vn address, or None when it carries a phone number."""
+    url = listing.get("url") or ""
+    return None if not url or PHONE_RE.search(url) else url
+
+
+def public_title(listing):
+    """The title without phone numbers in it."""
+    title = listing.get("title") or ""
+    if not PHONE_RE.search(title):
+        return title or "(không có tiêu đề)"
+    title = PHONE_RE.sub(" ", title)
+    title = re.sub(r"\s+([,.])", r"\1", " ".join(title.split())).strip(" -–,._")
+    return title or "(không có tiêu đề)"
+
+
+def wrap_link(href, inner, attrs=""):
+    """<a href=...>inner</a>, or just inner when there is no address."""
+    return f'<a href="{escape(href)}"{attrs}>{inner}</a>' if href else inner
 TY_TRIEU_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*tỷ(?:\s*(\d+(?:[.,]\d+)?)\s*triệu)?")
 TRIEU_ONLY_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*triệu")
 
@@ -352,24 +404,87 @@ def hash_data(data):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def fetch_page(url):
+FETCH_RETRY_DELAY_SECONDS = 5
+
+
+def fetch_page_response(url, attempts=2):
+    """GET a page. A timeout, a dropped connection or a 429/5xx answer is
+    retried once after a short wait, so one slow page doesn't make a whole
+    district disappear from the email. (Retries and the TLS fallback live in
+    botkit.http_get, shared by all the bots.)"""
+    return botkit.http_get(
+        url, headers=HEADERS, timeout=15, attempts=attempts,
+        wait=lambda attempt, resp: FETCH_RETRY_DELAY_SECONDS,
+        verify=certifi.where(), insecure_fallback=ALLOW_INSECURE_SSL_FALLBACK,
+    )
+
+
+def fetch_page(url, attempts=2):
+    return fetch_page_response(url, attempts=attempts).text
+
+
+def landed_elsewhere(resp, url):
+    """True when mogi.vn answered `url` with a page for some other place: it
+    sends retired districts to its nationwide page."""
+    final_url = getattr(resp, "url", None)
+    if final_url:
+        parent = urlparse(url).path.rsplit("/", 1)[0] + "/"
+        if not urlparse(final_url).path.startswith(parent):
+            return True
+    city = CITY_ID_RE.search(resp.text)
+    return bool(city) and int(city.group(1)) != HANOI_CITY_ID
+
+
+def slugify(name):
+    """"Huyện Thanh Trì" -> "huyen-thanh-tri", as in mogi.vn's addresses."""
+    name = unicodedata.normalize("NFD", name.lower().replace("đ", "d"))
+    name = "".join(c for c in name if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", "-", name).strip("-")
+
+
+def area_slugs(district):
+    """Address parts that can only mean this district or its new communes.
+    "phuong-..." is left out on purpose: Phường Thanh Trì is in Hoàng Mai."""
+    base = re.sub(r"^(quan|huyen|thi-xa)-", "", slugify(district))
+    slugs = {base} | {f"{kind}-{base}" for kind in ("quan", "huyen", "thi-xa", "xa")}
+    return slugs | {slugify(c) for c in NEW_COMMUNES.get(district, ())}
+
+
+def area_links(html, district, suffix):
+    """Addresses mogi.vn itself links to in `html` for this district and
+    category: its own page if there is one, else pages of its communes."""
+    slugs = area_slugs(district)
+    whole, parts = [], []
+    for href in re.findall(r'href="([^"\s]+)"', html):
+        link = urlparse(urljoin(HANOI_URL, unescape(href)))
+        path = link.path.strip("/").split("/")
+        if link.scheme != "https" or link.netloc != "mogi.vn" or path[0] != "ha-noi" \
+                or len(path) not in (3, 4) or path[2] != suffix:
+            continue
+        url = f"https://mogi.vn/{'/'.join(path)}"
+        if len(path) == 3 and path[1] not in slugs and any(
+                path[1].startswith(s + "-") for s in slugs if s.startswith(("quan-", "huyen-", "thi-xa-"))):
+            # mogi.vn's new address for a retired district, e.g.
+            # /ha-noi/huyen-thanh-tri-ha-noi/mua-nha (seen 22 Dec 2026).
+            whole.append(url)
+        elif len(path) == 3 and path[1] in slugs:
+            (parts if path[1].startswith("xa-") else whole).append(url)
+        elif len(path) == 4 and re.search(r"-wid\d+$", path[3]) and (
+                path[1] in slugs or re.sub(r"-wid\d+$", "", path[3]) in slugs):
+            parts.append(url)
+    return list(dict.fromkeys(whole or parts))[:MAX_AREA_LINKS]
+
+
+def with_sidebar(html):
+    """The page plus the side column its own script loads, when that answers."""
+    m = SIDEBAR_URL_RE.search(html)
+    if not m:
+        return html
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15, verify=certifi.where())
-        resp.raise_for_status()
-        return resp.text
-    except requests.exceptions.SSLError as e:
-        print(f"  TLS verification failed with certifi's CA bundle: {e}", file=sys.stderr)
-        if not ALLOW_INSECURE_SSL_FALLBACK:
-            print(
-                "  Set ALLOW_INSECURE_SSL_FALLBACK=true to retry without verification "
-                "as a last resort.",
-                file=sys.stderr,
-            )
-            raise
-        print("  ALLOW_INSECURE_SSL_FALLBACK=true - retrying with TLS verification disabled.", file=sys.stderr)
-        resp = requests.get(url, headers=HEADERS, timeout=15, verify=False)
-        resp.raise_for_status()
-        return resp.text
+        return html + fetch_page(urljoin(HANOI_URL, m.group(1)))
+    except requests.RequestException as e:
+        print(f"  could not read the side column of the Hanoi page: {e}", file=sys.stderr)
+        return html
 
 
 def parse_posted_date(text, today=None):
@@ -515,7 +630,15 @@ def split_listing_chunks(html):
     return chunks
 
 
-def parse_listing_chunk(lid, href, chunk_html, category):
+def parse_listing_chunk(lid, href, chunk_html, category, page_district=None, reasons=None):
+    """Parse one listing card. Returns None for a listing that must be
+    dropped; when `reasons` (a dict) is given, the reason is counted there
+    ("other city", "mini apartment", "spam title", "no Hanoi address")."""
+    def drop(reason):
+        if reasons is not None:
+            reasons[reason] = reasons.get(reason, 0) + 1
+        return None
+
     soup = BeautifulSoup(chunk_html, "html.parser")
     # Normalize to NFC (composed accents) before any regex matching below -
     # all the Vietnamese regex literals in this file are written in NFC,
@@ -535,9 +658,9 @@ def parse_listing_chunk(lid, href, chunk_html, category):
     # require a confirmed "..., Hà Nội" district match, AND explicitly
     # reject if another major city is mentioned at all.
     if OTHER_CITY_RE.search(text):
-        return None
+        return drop("other city")
     if MINI_APARTMENT_RE.search(text):
-        return None
+        return drop("mini apartment")
 
     title_tag = soup.find("a")
     title = title_tag.get_text(" ", strip=True) if title_tag else None
@@ -550,16 +673,23 @@ def parse_listing_chunk(lid, href, chunk_html, category):
     if title:
         title = unicodedata.normalize("NFC", title)
     if title and SPAM_REPEATED_CHAR_RE.search(title):
-        return None
+        return drop("spam title")
 
     area_m = AREA_RE.search(text)
     pn_m = PN_RE.search(text)
     wc_m = WC_RE.search(text)
     district_m = DISTRICT_RE.search(text)
-    if not district_m:
-        return None
-    full_address_m = FULL_ADDRESS_RE.search(text)
-    address = full_address_m.group(1).strip() if full_address_m else f"{district_m.group(1).strip()}, Hà Nội"
+    if district_m:
+        district = district_m.group(1).strip()
+        full_address_m = FULL_ADDRESS_RE.search(text)
+        address = full_address_m.group(1).strip() if full_address_m else f"{district}, Hà Nội"
+    else:
+        ward_m = WARD_ONLY_RE.search(text)
+        ward = ward_m.group(1).strip() if ward_m else None
+        district = COMMUNE_DISTRICT.get(ward) or page_district
+        if not (ward and district):
+            return drop("no Hanoi address")
+        address = f"{ward}, Hà Nội"
     # Price extraction has to reconcile two real, conflicting listing
     # patterns found in production:
     #   (a) price ONLY appears within the title text itself (e.g. "...Giá
@@ -615,7 +745,7 @@ def parse_listing_chunk(lid, href, chunk_html, category):
         "title": title or "(không có tiêu đề)",
         "url": url,
         "image_url": image_url,
-        "district": district_m.group(1).strip() if district_m else None,
+        "district": district,
         "address": address,
         "area": area_m.group(1) if area_m else None,
         "bedrooms": pn_m.group(1) if pn_m else None,
@@ -652,72 +782,139 @@ PAGE_REQUEST_DELAY_SECONDS = 1.0
 MAX_PAGES_PER_DISTRICT = 5  # try ?cp=2..5 within each district page too
 
 
-def fetch_category_listings(category, age_cutoff=None):
+def fetch_category_listings(category, age_cutoff=None, no_page=None):
     """Fetches up to MAX_PAGES_PER_DISTRICT pages per Hanoi district for the
     given category, moving to the next district once a district's own
     pagination stops returning new listings (or the per-district page cap
     is hit), continuing across districts until MIN_LISTINGS_PER_CATEGORY
     listings have survived filtering, or districts run out.
+
+    A district mogi.vn has no page for (none listed, or its page now opens
+    another place) is looked for from the Hanoi page: first the addresses that
+    page links to for the district, then, if there are none, the listings on
+    the Hanoi page itself that are in the district. `no_page` (a dict) gets
+    {district: {"found": listings read, "new": it used to have a page}}.
     """
     suffix = CATEGORY_URL_SUFFIX[category]
     listings = []
     seen_ids = set()
     valid_count = 0
+    no_page = {} if no_page is None else no_page
+    city_pages = {}  # Hanoi pages read so far, in case several districts need them
+    side_links = []  # the Hanoi page with its side column, once read
 
-    for district_name, slug in HANOI_DISTRICT_SLUGS:
-        if valid_count >= MIN_LISTINGS_PER_CATEGORY:
-            break
+    def get(url, keep=False):
+        if url in city_pages:
+            return city_pages[url]
+        if listings:  # be polite between requests, skip delay before the very first
+            time.sleep(PAGE_REQUEST_DELAY_SECONDS)
+        resp = fetch_page_response(url)
+        if keep:
+            city_pages[url] = resp
+        return resp
 
-        base_url = f"https://mogi.vn/ha-noi/{slug}/{suffix}"
-        for district_page in range(1, MAX_PAGES_PER_DISTRICT + 1):
+    def read_pages(name, base_url, page_district=None, only_district=None):
+        """Reads a page and the ones after it into `listings`. With
+        `only_district`, keeps only that district's listings. Returns False
+        when mogi.vn no longer has the page or opens some other place."""
+        nonlocal valid_count
+        # Listings skipped for being elsewhere must stay available to their own district.
+        looked_at = set() if only_district else seen_ids
+        for page in range(1, MAX_PAGES_PER_DISTRICT + 1):
             if valid_count >= MIN_LISTINGS_PER_CATEGORY:
                 break
 
-            url = base_url if district_page == 1 else f"{base_url}?cp={district_page}"
-            if listings:  # be polite between requests, skip delay before the very first
-                time.sleep(PAGE_REQUEST_DELAY_SECONDS)
+            url = base_url if page == 1 else f"{base_url}?cp={page}"
             try:
-                html = fetch_page(url)
+                resp = get(url, keep=bool(only_district))
             except requests.RequestException as e:
-                print(f"  [{category}] failed to fetch {district_name} p{district_page} ({url}): {e}",
+                print(f"  [{category}] failed to fetch {name} p{page} ({url}): {e}",
                       file=sys.stderr)
-                break
+                gone = getattr(e.response, "status_code", None) in (404, 410)
+                return page > 1 or not gone
+            if landed_elsewhere(resp, url):
+                print(f"  [{category}] {name}: {url} opens another place "
+                      f"({getattr(resp, 'url', None)}) - not read", file=sys.stderr)
+                return page > 1
 
-            chunks = split_listing_chunks(html)
+            chunks = split_listing_chunks(resp.text)
             if not chunks:
-                if district_page == 1:
-                    print(f"  [{category}] {district_name}: 0 listing IDs found (page structure "
-                          f"may have changed, or genuinely no listings) - skipping district", file=sys.stderr)
+                if page == 1:
+                    print(f"  [{category}] {name}: 0 listing IDs found (page structure "
+                          f"may have changed, or genuinely no listings) - skipping", file=sys.stderr)
                 break
 
             new_here = 0
             dropped_excluded = 0
+            elsewhere = 0
+            drop_reasons = {}
             for lid, href, chunk_html in chunks:
-                if lid in seen_ids:
+                if lid in looked_at:
                     continue
-                seen_ids.add(lid)
+                looked_at.add(lid)
                 new_here += 1  # counts as "new" for pagination-progress purposes even if dropped below
+                if only_district and lid in seen_ids:
+                    continue
 
                 if DEBUG_DUMP_CHUNKS and len(listings) < 3:
                     print(f"\n=== DEBUG raw chunk HTML for listing {lid} ===\n{chunk_html}\n=== END DEBUG ===\n",
                           file=sys.stderr)
 
-                parsed = parse_listing_chunk(lid, href, chunk_html, category)
+                district = page_district
+                if only_district and urlparse(href).path.strip("/").split("/")[0] in area_slugs(only_district):
+                    district = only_district
+                parsed = parse_listing_chunk(lid, href, chunk_html, category,
+                                             page_district=district, reasons=drop_reasons)
                 if parsed is None:
                     dropped_excluded += 1
                     continue
+                if only_district and parsed["district"] != only_district:
+                    elsewhere += 1
+                    continue
+                seen_ids.add(lid)
                 listings.append(parsed)
                 if passes_filters(parsed, age_cutoff):
                     valid_count += 1
 
-            status = f", {dropped_excluded} dropped (non-Hanoi/mini-apartment)" if dropped_excluded else ""
-            print(f"  [{category}] {district_name} p{district_page}: {new_here} new listing(s) found"
+            why = ", ".join(f"{k}: {v}" for k, v in sorted(drop_reasons.items()))
+            status = f", {dropped_excluded} dropped ({why})" if dropped_excluded else ""
+            if elsewhere:
+                status += f", {elsewhere} in other districts"
+            print(f"  [{category}] {name} p{page}: {new_here} new listing(s) found"
                   f"{status} (total kept so far: {len(listings)}, {valid_count} passing filters)")
 
             if new_here == 0:
                 # this district's own pagination isn't returning anything new either -
                 # move on to the next district rather than wasting more requests here
                 break
+        return True
+
+    def read_district_without_page(name):
+        city_url = f"{HANOI_URL}/{suffix}"
+        try:
+            city_page = get(city_url, keep=True)
+        except requests.RequestException as e:
+            print(f"  [{category}] {name}: failed to fetch the Hanoi page ({city_url}): {e}", file=sys.stderr)
+            return
+        before = len(listings)
+        if not side_links:
+            side_links.append(with_sidebar(city_page.text))
+        for link in area_links(side_links[0], name, suffix):
+            print(f"  [{category}] {name}: trying {link}, linked from the Hanoi page")
+            read_pages(name, link, page_district=name)
+        if len(listings) == before:
+            print(f"  [{category}] {name}: no page of its own on mogi.vn, looking through the Hanoi page")
+            read_pages(f"{name} (Hanoi page)", city_url, only_district=name)
+
+    for district_name, slug in HANOI_DISTRICT_SLUGS:
+        if valid_count >= MIN_LISTINGS_PER_CATEGORY:
+            break
+        if slug and read_pages(district_name, f"{HANOI_URL}/{slug}/{suffix}", page_district=district_name):
+            continue
+        before = len(listings)
+        read_district_without_page(district_name)
+        note = no_page.setdefault(district_name, {"found": 0, "new": bool(slug)})
+        note["found"] += len(listings) - before
 
     if valid_count < MIN_LISTINGS_PER_CATEGORY:
         print(f"  [{category}] WARNING: only {valid_count}/{MIN_LISTINGS_PER_CATEGORY} listings "
@@ -768,11 +965,48 @@ def fetch_all_listings():
         age_cutoff = datetime.now().date() - timedelta(days=MAX_LISTING_AGE_DAYS)
 
     all_listings = []
+    empty_categories = []
+    no_page = {}
     for category, _ in CATEGORIES:
         print(f"Fetching {category} - targeting {MIN_LISTINGS_PER_CATEGORY} listings after "
               f"filters, checking up to {len(HANOI_DISTRICT_SLUGS)} district page(s) ...")
-        all_listings.extend(fetch_category_listings(category, age_cutoff=age_cutoff))
+        found = fetch_category_listings(category, age_cutoff=age_cutoff, no_page=no_page)
+        if not found:
+            empty_categories.append(category)
+        all_listings.extend(found)
+    notes = no_page_notes(no_page)
+    if not all_listings:
+        report_status("error", " ".join(["Không lấy được tin nhà nào từ Mogi, không gửi email."] + notes))
+    else:
+        if empty_categories:
+            notes.insert(0, f"Không lấy được tin nào ở mục: {', '.join(empty_categories)}.")
+        if notes:
+            report_status("warning", " ".join(notes))
     return all_listings
+
+
+def no_page_notes(no_page):
+    """What to tell the dashboard about districts without a mogi.vn page: one
+    that has just lost its page, and one no listing could be found for."""
+    just_lost = [d for d, note in no_page.items() if note["new"]]
+    nothing = [d for d, note in no_page.items() if not note["found"]]
+    notes = []
+    if just_lost:
+        notes.append(f"Mogi chuyển trang của {', '.join(just_lost)} sang nơi khác, cần tìm địa chỉ mới.")
+    if nothing:
+        notes.append(f"Không tìm được tin nào ở {', '.join(nothing)} (Mogi không còn trang riêng cho khu này).")
+    return notes
+
+
+def report_status(level, message):
+    """
+    Leave a note for the emailer dashboard: a GitHub Actions annotation
+    titled "bot-status". Use "error" when no listing came back and no email
+    was sent, "warning" when a whole category came back empty or
+    a district has no page on Mogi any more.
+    """
+    text = " ".join(str(message).split()).replace("%", "%25")
+    print(f"::{level} title=bot-status::{text}", flush=True)
 
 
 def build_listing_card_html(l):
@@ -812,7 +1046,7 @@ def build_listing_card_html(l):
     map_link = f"https://www.google.com/maps?q={l['lat']},{l['lon']}" if l.get("lat") is not None else None
 
     def link_for(img):
-        return map_link if (map_image_url and img == map_image_url and map_link) else l["url"]
+        return map_link if (map_image_url and img == map_image_url and map_link) else public_link(l)
 
     if images:
         if len(images) == 1:
@@ -820,7 +1054,8 @@ def build_listing_card_html(l):
                 f'<img src="{escape(images[0])}" alt="" '
                 f'style="max-width:100%;height:auto;display:block;border-radius:10px 10px 0 0;">'
             )
-            image_row = f'<tr><td colspan="2" style="padding:0;"><a href="{escape(link_for(images[0]))}" style="display:block;">{img_html}</a></td></tr>'
+            block = ' style="display:block;"'
+            image_row = f'<tr><td colspan="2" style="padding:0;">{wrap_link(link_for(images[0]), img_html, block)}</td></tr>'
         else:
             # Horizontally-scrollable strip for multiple photos - fixed
             # height with auto width per image keeps each photo's natural
@@ -830,9 +1065,10 @@ def build_listing_card_html(l):
             # in some clients (e.g. Outlook desktop) to a static row -
             # not catastrophic, just loses the scroll interaction there.
             thumbs = "".join(
-                f'<a href="{escape(link_for(img))}"><img src="{escape(img)}" alt="" '
-                f'style="height:180px;width:auto;display:inline-block;border-radius:8px;'
-                f'margin-right:8px;vertical-align:top;"></a>'
+                wrap_link(link_for(img),
+                          f'<img src="{escape(img)}" alt="" '
+                          f'style="height:180px;width:auto;display:inline-block;border-radius:8px;'
+                          f'margin-right:8px;vertical-align:top;">')
                 for img in images
             )
             image_row = f"""
@@ -847,7 +1083,7 @@ def build_listing_card_html(l):
 {image_row}
 <tr>
   <td colspan="2" style="padding:14px 16px 4px;vertical-align:top;">
-    <a href="{escape(l['url'])}" class="email-text" style="color:#1D2129;text-decoration:none;font-weight:600;font-size:15px;line-height:1.4;">{escape(l['title'])}</a><br>
+    {wrap_link(public_link(l), f'<span class="email-text" style="color:#1D2129;font-weight:600;font-size:15px;line-height:1.4;">{escape(public_title(l))}</span>', ' style="text-decoration:none;"')}<br>
     <span class="email-muted" style="color:#596170;font-size:13px;line-height:1.6;">{district_str} · {detail_str}</span><br>
     <span class="email-muted" style="color:#6E7581;font-size:12px;">đăng {posted_str}</span>
   </td>
@@ -901,13 +1137,21 @@ def build_listing_card_page_html(l):
     map_link = f"https://www.google.com/maps?q={l['lat']},{l['lon']}" if l.get("lat") is not None else None
 
     def link_for(img):
-        return map_link if (map_image_url and img == map_image_url and map_link) else l["url"]
+        return map_link if (map_image_url and img == map_image_url and map_link) else public_link(l)
 
     number_badge = f'<span class="map-number-badge">#{l["map_number"]}</span> ' if l.get("map_number") else ""
+    link = public_link(l)
+    if link:
+        body_open = f'<a class="card-body-link" href="{escape(link)}" target="_blank" rel="noopener">'
+        body_close = "</a>"
+    else:
+        # data-id lets tools/ban_do.py follow the listing without its address.
+        body_open, body_close = (f'<div class="card-body-link" data-id="{escape(str(l.get("id", "")))}" '
+                     f'data-kind="{"canho" if l.get("category") == "Căn hộ / Chung cư" else "nha"}">'), "</div>"
 
     if images:
         gallery_html = "".join(
-            f'<a href="{escape(link_for(img))}" target="_blank" rel="noopener"><img src="{escape(img)}" alt="" loading="lazy"></a>'
+            wrap_link(link_for(img), f'<img src="{escape(img)}" alt="" loading="lazy">', ' target="_blank" rel="noopener"')
             for img in images
         )
         gallery_html = f'<div class="gallery">{gallery_html}</div>'
@@ -917,15 +1161,15 @@ def build_listing_card_page_html(l):
     return f"""
 <div class="card">
   {gallery_html}
-  <a class="card-body-link" href="{escape(l['url'])}" target="_blank" rel="noopener">
+  {body_open}
     <div class="card-body">
-      <div class="card-title">{number_badge}{escape(l['title'])}</div>
+      <div class="card-title">{number_badge}{escape(public_title(l))}</div>
       <div class="card-meta">{district_str} · {detail_str}</div>
       <div class="card-meta faint">đăng {posted_str}</div>
       {warning_html}
       <div class="price">{price_str}</div>
     </div>
-  </a>
+  {body_close}
 </div>"""
 
 
@@ -951,8 +1195,8 @@ def build_github_page_html(listings, timestamp):
     map_markers_json = json.dumps([
         {
             "lat": l["lat"], "lon": l["lon"], "number": l["map_number"],
-            "title": l["title"], "price": format_price(l["price_trieu"]),
-            "url": l["url"], "category": l["category"],
+            "title": public_title(l), "price": format_price(l["price_trieu"]),
+            "url": public_link(l) or "", "category": l["category"],
         }
         for l in geocoded
     ], ensure_ascii=False)
@@ -989,7 +1233,7 @@ document.addEventListener('DOMContentLoaded', function() {{
     const marker = L.marker([m.lat, m.lon], {{icon: label}}).addTo(map);
     marker.bindPopup(
       '<strong>#' + m.number + ' - ' + m.title.replace(/</g, '&lt;') + '</strong><br>' +
-      m.price + '<br><a href="' + m.url + '" target="_blank" rel="noopener">Xem tin</a>'
+      m.price + (m.url ? '<br><a href="' + m.url + '" target="_blank" rel="noopener">Xem tin</a>' : '')
     );
     bounds.push([m.lat, m.lon]);
   }});
@@ -1096,16 +1340,34 @@ document.addEventListener('DOMContentLoaded', function() {{
     </div>
   </div>
   <div class="kpi-strip">{kpi_html}</div>
+  <section id="history" hidden></section>
   {body}
   <footer>
     Nguồn: từng tin đăng thực tế trên Mogi.vn (không phải giá trung bình) · Trang tự động, chỉ mang tính tham khảo, không phải lời khuyên đầu tư.
   </footer>
 </div>
+<script src="../emailer-dashboard/botchart.js"></script>
+<script>if(window.BotChart) BotChart.mount(document.getElementById('history'), {{repo: 'house-price-emailer'}});</script>
 </body>
 </html>"""
 
 
-def build_html(listings, timestamp):
+def build_chart_html(chart):
+    """The price-history chart as a card, on white in dark mode too because the image is."""
+    if not chart:
+        return ""
+    return f"""
+<tr><td style="padding:14px 0 0;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#ffffff;border:1px solid #E2E4E8;border-radius:8px;">
+<tr><td style="padding:14px;">
+  <div style="color:#1D2129;font-weight:600;font-size:15px;margin:0 0 8px;">Giá rao thay đổi thế nào</div>
+  {chart["html"]}
+</td></tr>
+</table>
+</td></tr>"""
+
+
+def build_html(listings, timestamp, chart=None):
     if not listings:
         body = """
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-card" style="background:#ffffff;border:1px solid #E2E4E8;border-radius:8px;">
@@ -1145,13 +1407,13 @@ def build_html(listings, timestamp):
 <body style="margin:0; padding:0; background:#F4F5F7; font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica Neue,Arial,sans-serif; color:#1D2129;" class="email-bg">
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-bg" style="background:#F4F5F7;padding:24px 12px;">
 <tr><td align="center">
-<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;">
+<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;text-align:left;">
 <tr><td style="padding-bottom:4px;">
   <div class="email-text" style="margin:0;color:#1D2129;font-size:20px;font-weight:600;line-height:1.3;">Nhà & căn hộ Hà Nội</div>
   <p class="email-muted" style="margin:2px 0 0;color:#596170;font-size:13px;">Cập nhật {escape(timestamp)} · {len(listings)} tin đăng ·
     <a href="{escape(GITHUB_PAGE_URL)}" style="color:#3B5BDB;">Xem đầy đủ, ảnh rõ hơn</a>
   </p>
-</td></tr>
+</td></tr>{build_chart_html(chart)}
 <tr><td>
 {body}
 </td></tr>
@@ -1165,9 +1427,11 @@ Nguồn: từng tin đăng thực tế trên Mogi.vn (không phải giá trung b
 </html>"""
 
 
-def build_plain_text(listings, timestamp):
+def build_plain_text(listings, timestamp, chart=None):
     lines = [f"Tin dang ban nha & can ho Ha Noi - cap nhat {timestamp}", f"{len(listings)} tin dang",
              f"Xem day du (anh ro hon): {GITHUB_PAGE_URL}", ""]
+    if chart:
+        lines += ["Giá rao thay đổi thế nào:"] + chart["text"] + [""]
     for category, _ in CATEGORIES:
         cat_listings = [l for l in listings if l["category"] == category]
         if not cat_listings:
@@ -1184,9 +1448,10 @@ def build_plain_text(listings, timestamp):
             detail_str = ", ".join(details) if details else "—"
             district_str = l["district"] or "Khong ro quan/huyen"
             posted_str = l["posted_label"] or "?"
-            lines.append(f"  {l['title']}")
+            lines.append(f"  {public_title(l)}")
             lines.append(f"    {district_str} | {detail_str} | {format_price(l['price_trieu'])} | dang {posted_str}")
-            lines.append(f"    {l['url']}")
+            if public_link(l):
+                lines.append(f"    {public_link(l)}")
             warnings = flag_suspicious(l)
             if warnings:
                 lines.append(f"    !! CAN KIEM TRA: {'; '.join(warnings)}")
@@ -1587,7 +1852,9 @@ def build_map_image(lat, lon, listing_id, label="Hà Nội"):
 # Hoàn Kiếm Lake, the traditional/commonly-cited center of Hanoi.
 # Coordinates per Wikipedia's cited DMS (21°01'44"N 105°51'09"E).
 HANOI_CENTER_LAT, HANOI_CENTER_LON = 21.02889, 105.85250
-MAX_DISTANCE_FROM_CENTER_KM = 10
+# 13 km (was 10) so Huyện Thanh Trì and its new communes (10-13 km from
+# the lake, per tools/check_districts.py) can make it into the email.
+MAX_DISTANCE_FROM_CENTER_KM = 13
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
@@ -1678,6 +1945,8 @@ def cmd_build():
     # PRICE_HISTORY_MAX_AGE_DAYS: a listing already emailed whose price fell
     # is worth sending again.
     price_history = load_price_history()
+    history = market_history.load()
+    market_history.record_prices(history, listings, dict(price_history), _today_str())
     drops_found = 0
     for l in listings:
         prev = price_history.get(l["id"])
@@ -1692,7 +1961,7 @@ def cmd_build():
             drops_found += 1
         if isinstance(price_now, (int, float)):
             price_history[l["id"]] = {"price_trieu": price_now, "last_seen": _today_str()}
-    save_price_history(price_history)
+    known = save_price_history(price_history)
     if drops_found:
         print(f"  {drops_found} listing(s) have a lower price than last seen (shown with ▼ in the email).")
 
@@ -1743,11 +2012,28 @@ def cmd_build():
     listings = [l for l in listings if l not in too_far]
     print(f"Total within {MAX_DISTANCE_FROM_CENTER_KM}km of central Hanoi: {len(listings)} listing(s).")
 
+    # The homes left out as repeats passed the distance check when they were emailed.
+    counts = {}
+    for l in listings + repeats:
+        counts[l["category"]] = counts.get(l["category"], 0) + 1
+    market_history.record_counts(history, counts, _today_str())
+    market_history.prune(history, known, _today_str())
+    market_history.save(history)
+    ceiling = f" dưới {format_price(MAX_PRICE_TRIEU)}" if MAX_PRICE_TRIEU > 0 else ""
+    market_history.save_page(os.path.join("docs", "chart.json"), history, listings + repeats,
+                             [cat for cat, _ in CATEGORIES], ceiling, _today_str())
+
     # Listings were fetched but every one was already sent (or filtered out):
     # send nothing and leave the GitHub Page showing the last listings,
-    # instead of an empty "0 tin" email and an empty page. (When nothing could
-    # be fetched at all, the email below still says so.)
-    if fetched_any and not listings:
+    # instead of an empty "0 tin" email and an empty page. When nothing could
+    # be fetched at all, 'prepare' has already left an error note for the
+    # emailer dashboard, so no empty email goes out either.
+    if not fetched_any:
+        print("No listings this run - nothing to send; the GitHub Page keeps the last listings.")
+        with open(os.path.join(EMAIL_DIR, "meta.json"), "w") as f:
+            json.dump({"send": False}, f)
+        return
+    if not listings:
         print("No new listings since the last email - nothing to send; the GitHub Page keeps the last listings.")
         with open(os.path.join(EMAIL_DIR, "meta.json"), "w") as f:
             json.dump({"send": False}, f)
@@ -1816,8 +2102,10 @@ def cmd_build():
 
     now, timestamp = resolve_timestamp()
     subject = f"Tin dang nha & can ho Ha Noi - {now.strftime('%d/%m/%Y %H:%M')} ({len(listings)} tin)"
-    html_body = build_html(listings, timestamp)
-    text_body = build_plain_text(listings, timestamp)
+    ceiling = f" dưới {format_price(MAX_PRICE_TRIEU)}" if MAX_PRICE_TRIEU > 0 else ""
+    chart = market_history.chart(history, listings, [cat for cat, _ in CATEGORIES], ceiling, _today_str())
+    html_body = build_html(listings, timestamp, chart)
+    text_body = build_plain_text(listings, timestamp, chart)
     page_html = build_github_page_html(listings, timestamp)
 
     with open(os.path.join(EMAIL_DIR, "subject.txt"), "w") as f:
@@ -1826,6 +2114,9 @@ def cmd_build():
         f.write(html_body)
     with open(os.path.join(EMAIL_DIR, "body.txt"), "w") as f:
         f.write(text_body)
+    if chart["png"]:
+        with open(os.path.join(EMAIL_DIR, CHART_FILE), "wb") as f:
+            f.write(chart["png"])
     with open(os.path.join(EMAIL_DIR, "meta.json"), "w") as f:
         json.dump({"send": True, "listing_count": len(listings)}, f)
 
@@ -1842,18 +2133,8 @@ def cmd_build():
 
 
 def cmd_send():
-    sender = os.environ.get("GMAIL_ADDRESS")
-    app_password = os.environ.get("GMAIL_APP_PASSWORD")
-    recipient = os.environ.get("HOUSE_RECIPIENT")
-
-    missing = [name for name, val in [
-        ("GMAIL_ADDRESS", sender),
-        ("GMAIL_APP_PASSWORD", app_password),
-        ("HOUSE_RECIPIENT", recipient),
-    ] if not val]
-    if missing:
-        print(f"Missing required environment variables: {', '.join(missing)}", file=sys.stderr)
-        sys.exit(1)
+    sender, app_password, recipient = botkit.require_env(
+        "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "HOUSE_RECIPIENT")
 
     meta_path = os.path.join(EMAIL_DIR, "meta.json")
     if not os.path.exists(meta_path):
@@ -1865,24 +2146,15 @@ def cmd_send():
         print("Nothing to send this run (unchanged listings, or generate found none).")
         return
 
-    with open(os.path.join(EMAIL_DIR, "subject.txt")) as f:
-        subject = f.read()
-    with open(os.path.join(EMAIL_DIR, "body.html")) as f:
-        html_body = f.read()
-    with open(os.path.join(EMAIL_DIR, "body.txt")) as f:
-        text_body = f.read()
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = sender
-    msg["To"] = recipient
-    msg.attach(MIMEText(text_body, "plain"))
-    msg.attach(MIMEText(html_body, "html"))
-
-    context = ssl.create_default_context()
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context) as server:
-        server.login(sender, app_password)
-        server.send_message(msg)
+    draft = botkit.read_draft(EMAIL_DIR)
+    images = []
+    chart_path = os.path.join(EMAIL_DIR, CHART_FILE)
+    if os.path.exists(chart_path):
+        with open(chart_path, "rb") as f:
+            images = [("housechart", f.read(), "bieu-do.png")]
+    msg = botkit.build_email(draft["subject"], sender, recipient, draft["text"], draft["html"],
+                             inline_images=images)
+    botkit.send_email(msg, sender, app_password)
     print(f"Sent to {recipient}!")
 
 
