@@ -2127,9 +2127,28 @@ def cmd_build():
     sent = dict(recently_sent)
     sent.update({l["id"]: _today_str() for l in listings})
     save_last_hash(price_hash, sent=sent)
+    # Since 30/12/2026 the workflow sends no email of its own: the new
+    # listings go to docs/digest.json, and emailer-dashboard's morning summary
+    # lists those of the last day.
+    botkit.add_digest_items(digest_items(listings), link=("Xem đầy đủ, có ảnh", GITHUB_PAGE_URL))
     print(f"Built email ({len(listings)} listings). Saved to ./{EMAIL_DIR}/ "
           f"({len(sent)} listing(s) won't be sent again for {REPEAT_AFTER_DAYS} days unless the price drops).")
     print(f"Wrote GitHub Page to {GITHUB_PAGE_PATH}")
+
+
+def digest_items(listings):
+    """New listings as items of the morning summary (botkit.add_digest_items)."""
+    items = []
+    for l in listings:
+        bits = [l.get("category") or "", l.get("district") or "Không rõ quận"]
+        if l.get("area"):
+            bits.append(f"{l['area']} m²")
+        bits.append(format_price(l["price_trieu"]))
+        if l.get("price_drop"):
+            bits.append("vừa giảm giá")
+        items.append({"id": str(l["id"]), "title": public_title(l), "url": public_link(l) or GITHUB_PAGE_URL,
+                      "meta": " · ".join(b for b in bits if b)})
+    return items
 
 
 def cmd_send():

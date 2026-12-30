@@ -35,6 +35,15 @@ class PhoneLinks(unittest.TestCase):
         self.assertNotIn("090 000", text)
         self.assertNotIn("0900000000", text)
 
+    def test_morning_summary_items_have_no_phone(self):
+        items = emailer.digest_items([self.phone, self.plain])
+        for item in items:
+            self.assertNoPhone(item["title"] + item["url"] + item["meta"])
+        self.assertEqual(items[0]["url"], emailer.GITHUB_PAGE_URL)  # its own address carries the number
+        self.assertTrue(items[1]["url"].endswith(PLAIN_URL))
+        self.assertIn("Cầu Giấy", items[1]["meta"])
+        self.assertIn("4 tỷ", items[1]["meta"])
+
     def test_helpers(self):
         self.assertIsNone(emailer.public_link(self.phone))
         self.assertEqual(emailer.public_title(self.phone), "Chung cư Căn 2 Ngủ, 60m, 4 tỷ, có sổ")

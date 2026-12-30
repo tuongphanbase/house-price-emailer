@@ -7,6 +7,14 @@ Hanoi — exact asking prices, not district averages — with photos, an AI
 sanity-review pass, and a linked live webpage with an interactive map.
 Runs automatically on a schedule via GitHub Actions.
 
+> Since 30/12/2026 the bot sends no email of its own. Each run (every 3
+> hours) adds the new listings to `docs/digest.json` and updates the live
+> page as before; the "Tổng hợp buổi sáng" email of
+> [emailer-dashboard](https://github.com/tuongphanbase/emailer-dashboard)
+> (from 7:00) lists those of the last day in its "Tin đăng nhà Hà Nội"
+> section, with a link to the page for the photos. `build` then `send` still
+> sends a separate email by hand. The text below is from before.
+
 ## What it actually does
 
 1. **Fetches real listings** from Mogi.vn, per Hanoi district
