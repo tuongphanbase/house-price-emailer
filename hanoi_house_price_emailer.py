@@ -1255,7 +1255,7 @@ document.addEventListener('DOMContentLoaded', function() {{
     body = map_section + "\n".join(sections) if sections else '<p class="muted">Không có tin đăng nào kỳ này.</p>'
 
     return f"""<!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-rt-toi>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1322,6 +1322,8 @@ document.addEventListener('DOMContentLoaded', function() {{
     .kpi:first-child {{ border-top:none; }}
   }}
 </style>
+<link rel="stylesheet" href="/retro/retro.css?v=3">
+<script src="/retro/retro.js?v=3" defer></script>
 </head>
 <body>
 <header class="appbar">
