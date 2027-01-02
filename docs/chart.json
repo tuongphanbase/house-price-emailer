@@ -689,15 +689,15 @@
   {
    "title": "Số tin nhà dưới 5 tỷ",
    "detail": "",
-   "value": "19 tin",
-   "change": "▼ -9,5%",
+   "value": "20 tin",
+   "change": "▼ -4,8%",
    "tone": "",
    "since": "so với 07/10",
    "low": "13 tin",
    "high": "21 tin",
    "low_word": "thấp nhất",
    "high_word": "cao nhất",
-   "summary": "Số tin nhà dưới 5 tỷ: 19 tin, ▼ -9,5% so với 07/10 (thấp nhất 13 tin, cao nhất 21 tin)",
+   "summary": "Số tin nhà dưới 5 tỷ: 20 tin, ▼ -4,8% so với 07/10 (thấp nhất 13 tin, cao nhất 21 tin)",
    "step": false,
    "scale": [
     13.0,
@@ -910,7 +910,7 @@
     ],
     [
      "2027-01-02",
-     19.0
+     20.0
     ]
    ]
   },
